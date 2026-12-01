@@ -14,6 +14,11 @@ fi
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 export OPENCV_NUM_THREADS="${OPENCV_NUM_THREADS:-4}"
 export SOFT_QUIET="${SOFT_QUIET:-1}"
+# SOFT_MOTION=soft|soft2 (default soft). Optional: MOTION_ARGS=(--motion soft2)
+MOTION_ARGS=()
+if [[ -n "${SOFT_MOTION:-}" ]]; then
+  MOTION_ARGS=(--motion "$SOFT_MOTION")
+fi
 
 if [[ ! -x "$BIN" ]]; then
   echo "Build binary first: $BIN" >&2
@@ -39,7 +44,7 @@ for s in "${SEQS[@]}"; do
   fi
   echo "=== seq $s start $(date -Is) ===" | tee -a "$SUMMARY"
   set +e
-  nice -n 15 "$BIN" "$SEQ_DIR" "$OUT/poses.txt" >"$OUT/run.log" 2>&1
+  nice -n 15 "$BIN" "$SEQ_DIR" "$OUT/poses.txt" "${MOTION_ARGS[@]}" >"$OUT/run.log" 2>&1
   rc=$?
   set -e
   lines=$(wc -l < "$OUT/poses.txt" 2>/dev/null || echo 0)

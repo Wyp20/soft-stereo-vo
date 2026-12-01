@@ -14,11 +14,12 @@
 
 static void usage() {
   std::cerr
-      << "Usage: soft_kitti <sequence_dir> [out_poses.txt]\n"
+      << "Usage: soft_kitti <sequence_dir> [out_poses.txt] [--motion soft|soft2]\n"
       << "  sequence_dir e.g. /data/kitti/odometry/sequences/04\n"
       << "Env:\n"
       << "  SOFT_MAX_FRAMES  max frame pairs (default: all)\n"
-      << "  SOFT_QUIET       reduce per-frame logs\n";
+      << "  SOFT_QUIET       reduce per-frame logs\n"
+      << "  SOFT_MOTION      soft (default) | soft2\n";
 }
 
 static bool Quiet() { return std::getenv("SOFT_QUIET") != nullptr; }
@@ -29,6 +30,27 @@ static size_t CountBank(const soft::SoftPointBank& bank) {
   return n;
 }
 
+static soft::motion::MotionMode ResolveMotionMode(int argc, char** argv) {
+  for (int i = 1; i + 1 < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--motion" || a == "-m") return soft::motion::ParseMotionMode(argv[i + 1]);
+  }
+  if (const char* env = std::getenv("SOFT_MOTION")) return soft::motion::ParseMotionMode(env);
+  return soft::motion::MotionMode::kSoft;
+}
+
+static std::string ResolveOutPoses(int argc, char** argv) {
+  for (int i = 2; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--motion" || a == "-m") {
+      ++i;
+      continue;
+    }
+    if (!a.empty() && a[0] != '-') return a;
+  }
+  return "poses.txt";
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) {
     usage();
@@ -37,12 +59,14 @@ int main(int argc, char** argv) {
   cv::setNumThreads(4);
 
   const std::string seq = argv[1];
-  const std::string out_poses = (argc >= 3) ? argv[2] : "poses.txt";
+  const std::string out_poses = ResolveOutPoses(argc, argv);
+  const soft::motion::MotionMode motion_mode = ResolveMotionMode(argc, argv);
 
   auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
   soft::motion::StereoCalib calib{calib_raw.P_left, calib_raw.P_right};
   auto paths = soft::io::ListKittiSequence(seq);
-  std::cout << "soft_kitti: " << paths.left.size() << " frames from " << seq << "\n";
+  std::cout << "soft_kitti: " << paths.left.size() << " frames from " << seq
+            << " motion=" << soft::motion::MotionModeName(motion_mode) << "\n";
   std::cout << "P0(0,0)=" << calib.P_left.at<double>(0, 0)
             << " P1(0,3)=" << calib.P_right.at<double>(0, 3) << "\n";
 
@@ -99,7 +123,7 @@ int main(int argc, char** argv) {
     match_min = std::min(match_min, n_m);
     match_max = std::max(match_max, n_m);
 
-    cv::Mat delta = soft::motion::EstimateDelta(matches, calib);
+    cv::Mat delta = soft::motion::EstimateDelta(matches, calib, motion_mode);
     const double step = cv::norm(delta(cv::Rect(3, 0, 1, 3)));
     if (step > 1e-6) {
       pose = pose * delta;
@@ -120,7 +144,6 @@ int main(int argc, char** argv) {
     img_r0 = std::move(img_r1);
   }
 
-  // Pad to full sequence length with last pose if max_pairs truncated.
   while (poses.size() < paths.left.size()) poses.push_back(pose.clone());
 
   soft::io::WriteKittiPoses(out_poses, poses);
@@ -128,8 +151,9 @@ int main(int argc, char** argv) {
   const double match_avg =
       max_pairs > 0 ? static_cast<double>(match_sum) / static_cast<double>(max_pairs) : 0.0;
   std::cout << "Wrote " << out_poses << " (" << poses.size() << " poses)\n";
-  std::cout << "match stats: avg=" << match_avg << " min=" << (match_min == static_cast<size_t>(-1) ? 0 : match_min)
+  std::cout << "match stats: avg=" << match_avg
+            << " min=" << (match_min == static_cast<size_t>(-1) ? 0 : match_min)
             << " max=" << match_max << " motion_frames=" << motion_frames << "/" << max_pairs
-            << "\n";
+            << " motion=" << soft::motion::MotionModeName(motion_mode) << "\n";
   return 0;
 }
