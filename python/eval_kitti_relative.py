@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""KITTI-odometry-style relative translation/rotation error (100–800 m lengths)."""
+"""KITTI-odometry-style relative translation/rotation error (100–800 m lengths).
+
+Usage:
+  python3 python/eval_kitti_relative.py \\
+    --gt /data/kitti/odometry/poses \\
+    --est runs/soft \\
+    --seqs 00,01,02,03,04,05,06,07,08,09,10
+
+Looks for ``est/<seq>.txt`` or ``est/<seq>/poses.txt``.
+"""
 from __future__ import annotations
 
 import argparse

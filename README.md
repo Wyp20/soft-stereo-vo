@@ -41,8 +41,12 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 OMP_NUM_THREADS=4 nice -n 15 ./build/apps/soft_kitti \
   /data/kitti/odometry/sequences/04 runs/soft/04/poses.txt
-# Env: SOFT_MAX_FRAMES, SOFT_QUIET
+# Batch 00–10:
+OMP_NUM_THREADS=4 nice -n 15 ./scripts/run_soft_sequences.sh
+python3 python/eval_kitti_relative.py --gt /data/kitti/odometry/poses --est runs/soft
+# Env: SOFT_MAX_FRAMES, SOFT_QUIET, FORCE=1 to redo poses
 ```
+
 
 Dependencies: CMake ≥ 3.16, C++17, OpenCV 4, Eigen 3.
 
