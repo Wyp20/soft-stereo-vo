@@ -5,7 +5,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DATA="${KITTI_ROOT:-/data/kitti/odometry}"
-BIN="${ROOT}/build/apps/soft_kitti"
+BIN="${SOFT_BIN:-$ROOT/build/apps/soft_kitti}"
 MOTION="${SOFT_MOTION:-soft}"
 # Soft poses → runs/soft; Soft2 → runs/soft2 (override with SOFT_OUT_ROOT).
 OUT_ROOT="${SOFT_OUT_ROOT:-$ROOT/runs/$MOTION}"

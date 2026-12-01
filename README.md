@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | Blob/角点检测 + 固定描述子 | SOFT (ECMR) | **近似** | `soft::features::Detect`；非作者前端逐像素复刻 |
 | 环形立体+时序匹配 + NCC | SOFT | **近似** | `CircularMatch`；分桶搜索 + NCC |
-| Essential R + 立体尺度 / PnP t | SOFT | **近似** | 默认 `--motion soft`：`EstimateDeltaSoft` |
+| Essential R + 立体尺度 / PnP t | SOFT | **对齐（近似实现）** | 默认 `--motion soft`：保留 Essential R，PnP 只供 t（有效深度 + E 内点） |
 | 点到极线对称度量 + 全内点迭代 E | Soft2 (TRO) | **近似** | `RefineEssentialEpipolarLM` |
 | 纯 2D–2D R + t 方向 | Soft2 | **对齐** | Soft2 路径保留 essential R |
 | 联合尺度 + 在线右目外参 | Soft2 | **部分** | `RefineScaleAndRightExtrinsic`；尺度仍用 3D 种子 |
