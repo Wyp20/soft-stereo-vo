@@ -1,27 +1,84 @@
 # soft-stereo-vo
 
-Modular **stereo visual odometry** aiming at the SOFT → Soft2 lineage (Cvišić et al.) on [KITTI odometry](https://www.cvlibs.net/datasets/kitti/eval_odometry.php).
+模块化立体视觉里程计，目标对齐 SOFT → Soft2 论文路线（Cvišić et al.），在 [KITTI odometry](https://www.cvlibs.net/datasets/kitti/eval_odometry.php) 上评测。
 
-> **Not** the authors’ official code. **Not** a claim of KITTI leaderboard accuracy.  
-> A patched community [SOFT-VO](https://github.com/jingyushi/SOFT-VO) run on this machine scored ~**78% / 0.56 deg/m** on sequences 00–10 — a *pipeline* baseline only. See the Project store doc [`soft-baseline-results.md`](https://github.com/Wyp20/soft-stereo-vo/blob/main/docs/baseline-pointer.md).
+> **不是**作者官方代码，**不宣称** KITTI 榜单精度。  
+> 本机修补后的社区 [SOFT-VO](https://github.com/jingyushi/SOFT-VO) 基线约 **78% / 0.56 deg/m**（00–10）。详见 [`docs/baseline-pointer.md`](docs/baseline-pointer.md)。
 
-## Goals
+## 目标
 
-1. Clean, reusable C++ modules for **SOFT** (features, circular matching, R/t decoupling).
-2. Extend toward **Soft2** (point-to-epipolar-line metric, online extrinsics, MHPC, epipolar BA) with an explicit gaps doc vs the TRO paper.
-3. KITTI gray stereo **00–10**, default calib first; optional [kittical](https://bitbucket.org/unizg-fer-lamor/kittical) later.
+1. 可复用的 C++ **SOFT** 模块（特征、环形匹配、R/t 解耦）。
+2. 向 **Soft2** 推进（点到极线度量、在线外参、MHPC、极线 BA），并用缺口文档对照 TRO 论文。
+3. KITTI 灰度双目 **00–10**，先默认标定；可选 [kittical](https://bitbucket.org/unizg-fer-lamor/kittical)。
 
-Third-party experiments stay under `/home/wyp/soft-kitti/` on the author machine. **This repo is the product** — ideas may be reused; unfinished SOFT-VO is not vendored here.
+第三方实验放在本机 `/home/wyp/soft-kitti/`。**本仓库是产品**——可借鉴思路，不 vendor 未完成的 SOFT-VO。
+
+## 流水线 vs 论文（SOFT ECMR / Soft2 TRO）
+
+对照 Project 缺口清单 [`docs/soft2-gaps.md`](docs/soft2-gaps.md)（完整表在 Project store）。下表标明当前实现是 **论文对齐**、**近似**，还是 **桩/未做**。
+
+| 阶段 | 论文出处 | 本仓库状态 | 说明 |
+| --- | --- | --- | --- |
+| Blob/角点检测 + 固定描述子 | SOFT (ECMR) | **近似** | `soft::features::Detect`；非作者前端逐像素复刻 |
+| 环形立体+时序匹配 + NCC | SOFT | **近似** | `CircularMatch`；分桶搜索 + NCC |
+| Essential R + 立体尺度 / PnP t | SOFT | **近似** | 默认 `--motion soft`：`EstimateDeltaSoft` |
+| 点到极线对称度量 + 全内点迭代 E | Soft2 (TRO) | **近似** | `RefineEssentialEpipolarLM` |
+| 纯 2D–2D R + t 方向 | Soft2 | **对齐** | Soft2 路径保留 essential R |
+| 联合尺度 + 在线右目外参 | Soft2 | **部分** | `RefineScaleAndRightExtrinsic`；尺度仍用 3D 种子 |
+| 极线时序 BA | Soft2 | **部分 / stub-ish** | `RefineEpipolarTemporalBA`：默认 3 位姿 / 2 边窗，非全文 N 帧 BA |
+| MHPC 地面匹配 | Soft2 | **部分 (lite)** | `FilterGroundMatchesMhpc`（下半图 warped NCC）；非论文多假设平面 |
+| 无 3D 种子的度量尺度 | Soft2 | **未做** | — |
+| 完整多帧 BA（N>3，全 skip 边） | Soft2 | **未做** | — |
+| 论文 MHPC + 地面平面估计 | Soft2 | **未做** | — |
+| kittical 标定 | Soft2 榜单配套 | **未做** | 仍用序列自带 `calib.txt` |
+
+**结论：** Soft 路径 ≈ 可跑的 ECMR 风格模块；Soft2 路径是 **Soft2-ish**（关键几何已接上），**远未到** TRO 榜单实现。勿把本仓结果写成 board Soft2。
+
+## KITTI 评测结果（00–10）
+
+脚本：`python/eval_kitti_relative.py`（100–800 m）。默认 KITTI 标定，无 kittical。机器：`nice -n 15`，`OMP_NUM_THREADS=4`。
+
+| 来源 | t_err % | R_err deg/m | 备注 |
+| --- | ---: | ---: | --- |
+| **Soft2-ish modular**（本仓 `--motion soft2`，BA=3，MHPC=1） | **10.73** | **0.035** | 姿态：`runs/soft2/{00..10}/poses.txt` |
+| Soft modular（本仓默认 Soft/PnP） | 65.86 | 0.295 | 姿态：`runs/soft/{00..10}/poses.txt` |
+| 社区 SOFT-VO（修补） | 78.46 | 0.557 | 流水线基线 |
+| 榜单 Soft2（TRO + kittical） | ≈0.53 | ≈0.0009 | 作者流水线；本仓仍约 **20×** 差（t%） |
+| 榜单 SOFT（ECMR 线） | ≈0.88 | ≈0.0022 | 作者流水线 |
+
+Soft2 分序列摘要：最好约 seq 05 **6.3%**、07 **7.0%**；最差约 06 **18.3%**、00 **15.6%**。完整表见 Project store `soft2-modular-results.md` / `soft-modular-results.md`。
+
+## 轨迹图（估计 vs GT）
+
+代表序列 **00 / 04 / 05 / 07**。蓝线 Soft2-ish，黑线 GT；Soft 对照为红线。
+
+### Soft2-ish
+
+![Soft2 grid](docs/figures/soft2_traj_grid_00_04_05_07.png)
+
+| seq 00 | seq 04 |
+| --- | --- |
+| ![soft2 00](docs/figures/soft2_traj_00.png) | ![soft2 04](docs/figures/soft2_traj_04.png) |
+| **seq 05** | **seq 07** |
+| ![soft2 05](docs/figures/soft2_traj_05.png) | ![soft2 07](docs/figures/soft2_traj_07.png) |
+
+### Soft modular（对照）
+
+| seq 00 | seq 04 |
+| --- | --- |
+| ![soft 00](docs/figures/soft_traj_00.png) | ![soft 04](docs/figures/soft_traj_04.png) |
+| **seq 05** | **seq 07** |
+| ![soft 05](docs/figures/soft_traj_05.png) | ![soft 07](docs/figures/soft_traj_07.png) |
 
 ## Layout
 
 ```text
 include/soft/   public headers (common, features, matching, motion, calib, io)
 src/            module implementations
-apps/           soft_kitti driver (SOFT VO loop)
+apps/           soft_kitti driver (SOFT / Soft2-ish VO loop)
 python/         KITTI-style relative eval
 configs/        runtime YAML
-docs/           architecture notes
+docs/           architecture, gaps pointer, figures/
 ```
 
 ## Data (this machine)
@@ -49,8 +106,6 @@ OMP_NUM_THREADS=4 nice -n 15 ./scripts/run_soft_sequences.sh
 python3 python/eval_kitti_relative.py --gt /data/kitti/odometry/poses --est runs/soft
 # Env: SOFT_MAX_FRAMES, SOFT_QUIET, SOFT_MOTION, SOFT2_BA_WINDOW, SOFT2_MHPC, FORCE=1
 ```
-
-
 
 Dependencies: CMake ≥ 3.16, C++17, OpenCV 4, Eigen 3.
 

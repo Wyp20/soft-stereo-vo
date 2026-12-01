@@ -33,4 +33,4 @@ SOFT modules implemented and wired in `soft_kitti`:
 - `motion::EstimateDeltaSoft2` — epipolar LM + joint (s, R_right)
 - Driver Soft2 extras: temporal epipolar BA (`SOFT2_BA_WINDOW`), lite MHPC (`SOFT2_MHPC`)
 
-KITTI Soft 00–10 ≈65.9% / 0.295. Soft2 04 (+BA+MHPC) ≈12.1% t. Gaps: `docs/soft2-gaps.md`.
+KITTI Soft 00–10 ≈65.9% / 0.295. Soft2-ish 00–10 ≈10.7% / 0.035 (BA+MHPC). Gaps: `docs/soft2-gaps.md`. Figures: `docs/figures/`.
