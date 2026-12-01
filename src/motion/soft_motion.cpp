@@ -1,4 +1,5 @@
 #include "soft/motion/soft_motion.hpp"
+#include "soft/motion/soft2_epipolar.hpp"
 
 #include <opencv2/calib3d.hpp>
 #include <algorithm>
@@ -148,19 +149,17 @@ cv::Mat EstimateDeltaSoft2(const std::vector<matching::QuadMatch>& matches, cons
   cv::Mat R, t_hat, mask;
   if (!EssentialRt(pts_l1, pts_l0, calib, R, t_hat, mask)) return T;
 
-  // Dual stereo clouds for scale only (Soft2 paper avoids 3D in the *cost*; we still need a
-  // metric scale before joint epipolar (s, R_right) lands).
+  cv::Mat K = KFromP(calib.P_left);
+  // Soft2-style: refine E on all RANSAC inliers with symmetric point-to-epipolar LM.
+  RefineEssentialEpipolarLM(pts_l1, pts_l0, K, mask, R, t_hat);
+
+  // Seed scale from dual stereo triangulation (depth only as initializer).
   cv::Mat pts4d0, pts4d1;
   cv::triangulatePoints(calib.P_left, calib.P_right, pts_l0, pts_r0, pts4d0);
   cv::triangulatePoints(calib.P_left, calib.P_right, pts_l1, pts_r1, pts4d1);
   const auto X0 = Dehomogenize(pts4d0);
   const auto X1 = Dehomogenize(pts4d1);
 
-  // OpenCV recoverPose(E, pts1=l1, pts2=l0): P_l1=[I|0], P_l0=[R|t_hat] ⇒
-  //   X_l0 = R X_l1 + s t_hat  ⇒  s t_hat = X0 - R X1.
-  // Integrator uses pose = pose * [R_body | t_body]. Soft PnP path used t_body = -t_pnp
-  // with object points in the t0 frame; empirically t_body ≈ s t_hat with +Z forward
-  // after choosing the positive median scale in the camera-forward hemisphere.
   const double denom = t_hat.dot(t_hat);
   if (denom < 1e-12) return T;
 
@@ -172,20 +171,37 @@ cv::Mat EstimateDeltaSoft2(const std::vector<matching::QuadMatch>& matches, cons
     cv::Mat x0 = (cv::Mat_<double>(3, 1) << X0[i].x, X0[i].y, X0[i].z);
     cv::Mat x1 = (cv::Mat_<double>(3, 1) << X1[i].x, X1[i].y, X1[i].z);
     cv::Mat rhs = x0 - R * x1;
-    const double s = rhs.dot(t_hat) / denom;
-    if (std::isfinite(s) && std::abs(s) > 0.05 && std::abs(s) < 10.0) scales.push_back(s);
+    const double si = rhs.dot(t_hat) / denom;
+    if (std::isfinite(si) && std::abs(si) > 0.05 && std::abs(si) < 10.0) scales.push_back(si);
   }
   if (scales.size() < 8) return T;
   std::nth_element(scales.begin(), scales.begin() + static_cast<std::ptrdiff_t>(scales.size() / 2),
                    scales.end());
   double s = scales[scales.size() / 2];
-  cv::Mat t = s * t_hat;
-  // Prefer forward translation in left-camera frame (KITTI driving).
-  if (t.at<double>(2) < 0) {
+  if (s < 0) {
     s = -s;
-    t = -t;
+    t_hat = -t_hat;
   }
-  if (!ScaleGate(std::abs(s))) return T;
+
+  // Joint (s, R_right) via cross left/right epipolar costs (paper §IV-B, simplified LM).
+  const double baseline = -calib.P_right.at<double>(0, 3) / calib.P_left.at<double>(0, 0);
+  cv::Mat R_right = cv::Mat::eye(3, 3, CV_64F);
+  if (baseline > 1e-3) {
+    double s_opt = s;
+    if (RefineScaleAndRightExtrinsic(pts_l0, pts_r0, pts_l1, pts_r1, K, mask, R, t_hat, baseline,
+                                     R_right, s_opt)) {
+      if (s_opt < 0) {
+        t_hat = -t_hat;
+        s = -s_opt;
+      } else {
+        s = s_opt;
+      }
+    }
+  }
+
+  cv::Mat t = s * t_hat;
+  if (t.at<double>(2) < 0) t = -t;
+  if (!ScaleGate(cv::norm(t))) return T;
   return MakeT(R, t);
 }
 

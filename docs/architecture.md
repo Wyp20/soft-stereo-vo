@@ -29,7 +29,8 @@ SOFT modules implemented and wired in `soft_kitti`:
 - `features::Detect` — blob/corner 5×5 filters, NMS, 24-sample Sobel patterns
 - `matching::CircularMatch` — bin search L0→R0→R1→L1 + NCC
 - `motion::EstimateDeltaSoft` — essential + stereo PnP (default `SOFT_MOTION=soft`)
-- `motion::EstimateDeltaSoft2` — essential R + stereo-scaled t̂ (`SOFT_MOTION=soft2`); **not** full TRO Soft2
+- `motion::EstimateDeltaSoft` — essential + stereo PnP (`SOFT_MOTION=soft`)
+- `motion::EstimateDeltaSoft2` — epipolar LM on E inliers + joint (s, R_right) (`SOFT_MOTION=soft2`); still no temporal BA / MHPC
 
-KITTI **04** Soft smoke: match avg ≈149, path ≈381 m vs GT ≈394 m. Soft 00–10 ≈65.9% / 0.295 deg/m.  
-Gaps vs TRO Soft2: Project store `docs/soft2-gaps.md` (repo stub `docs/soft2-gaps.md`).
+KITTI **04** Soft smoke: match avg ≈149. Soft 00–10 ≈65.9% / 0.295 deg/m. Soft2 04 smoke after LM: t% ≈12.5.  
+Gaps: Project store / repo `docs/soft2-gaps.md`.

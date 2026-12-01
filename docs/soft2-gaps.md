@@ -1,5 +1,7 @@
 # Soft2 gaps vs TRO 2022
 
-Canonical Project-store copy (kept in sync): see the SOFT/SOFT2 Project doc `soft2-gaps.md`.
+Canonical checklist lives in the Project store: `docs/soft2-gaps.md` (SOFT/SOFT2 Project).
 
-**Summary:** this tree has a selectable Soft2-*ish* motion path (`SOFT_MOTION=soft2` / `--motion soft2`): essential-matrix **R** + stereo-scaled **t̂**. Still missing vs the TRO paper: custom point-to-epipolar LM on all inliers, joint scale + online right extrinsic rotation, epipolar temporal BA, MHPC matching, and kittical. Do **not** claim Soft2 board parity.
+**This pass:** Soft2 path runs symmetric **point-to-epipolar LM** on essential inliers (`RefineEssentialEpipolarLM`) and a **joint (s, R_right)** LM (`RefineScaleAndRightExtrinsic`). Soft PnP path unchanged (`SOFT_MOTION=soft`).
+
+Still open: epipolar temporal BA, MHPC, kittical, dropping the triangulation scale seed. Do **not** claim Soft2 board parity.
