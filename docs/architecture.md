@@ -21,3 +21,13 @@
 ## Build graph
 
 `soft_kitti` → features, matching, motion, calib, io → OpenCV + Eigen.
+
+## Status (2026-12-01)
+
+SOFT modules implemented and wired in `soft_kitti`:
+
+- `features::Detect` — blob/corner 5×5 filters, NMS, 24-sample Sobel patterns
+- `matching::CircularMatch` — bin search L0→R0→R1→L1 + NCC
+- `motion::EstimateDelta` — essential R + stereo-triangulated PnP t (scale gate 0.05–10 m)
+
+KITTI **04** smoke (`nice -n 15`, 4 threads): match avg ≈149 (min 77), motion on 256/270 pairs, path ≈381 m vs GT ≈394 m. Soft2 APIs still TODO.

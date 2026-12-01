@@ -23,7 +23,7 @@ add_library(soft_matching src/matching/circular_match.cpp)
 target_link_libraries(soft_matching PUBLIC soft_features ${OpenCV_LIBS})
 
 add_library(soft_motion src/motion/soft_motion.cpp)
-target_link_libraries(soft_motion PUBLIC soft_common ${OpenCV_LIBS})
+target_link_libraries(soft_motion PUBLIC soft_matching ${OpenCV_LIBS})
 
 add_library(soft_calib src/calib/kitti_calib.cpp)
 target_link_libraries(soft_calib PUBLIC soft_common)

@@ -18,7 +18,7 @@ Third-party experiments stay under `/home/wyp/soft-kitti/` on the author machine
 ```text
 include/soft/   public headers (common, features, matching, motion, calib, io)
 src/            module implementations
-apps/           soft_kitti driver (stub → full VO)
+apps/           soft_kitti driver (SOFT VO loop)
 python/         KITTI-style relative eval
 configs/        runtime YAML
 docs/           architecture notes
@@ -39,7 +39,9 @@ Do not duplicate the full gray pack under the repo.
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
-# ./build/apps/soft_kitti --help
+OMP_NUM_THREADS=4 nice -n 15 ./build/apps/soft_kitti \
+  /data/kitti/odometry/sequences/04 runs/soft/04/poses.txt
+# Env: SOFT_MAX_FRAMES, SOFT_QUIET
 ```
 
 Dependencies: CMake ≥ 3.16, C++17, OpenCV 4, Eigen 3.
