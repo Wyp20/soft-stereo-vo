@@ -21,6 +21,7 @@ target_link_libraries(soft_features PUBLIC soft_common ${OpenCV_LIBS})
 
 add_library(soft_matching
   src/matching/circular_match.cpp
+  src/matching/fixed_descriptor_track.cpp
   src/matching/mhpc.cpp
 )
 target_link_libraries(soft_matching PUBLIC soft_features ${OpenCV_LIBS})

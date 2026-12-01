@@ -19,7 +19,7 @@
 
 | 阶段 | 论文出处 | 本仓库状态 | 说明 |
 | --- | --- | --- | --- |
-| Blob/角点检测 + 固定描述子 | SOFT (ECMR) | **近似** | `soft::features::Detect`；非作者前端逐像素复刻 |
+| Blob/角点检测 + 固定描述子 | SOFT (ECMR) | **近似** | `soft::features::Detect` + Soft 路径 `PropagateFixedDescriptorTracks`（左目固定初值描述子，限外观漂移；`SOFT_FIXED_DESC=0` 可关） |
 | 环形立体+时序匹配 + NCC | SOFT | **近似** | `CircularMatch`；分桶搜索 + NCC |
 | Essential R + 立体尺度 / PnP t | SOFT | **对齐（近似实现）** | 默认 `--motion soft`：保留 Essential R，PnP 只供 t（有效深度 + E 内点） |
 | 点到极线对称度量 + 全内点迭代 E | Soft2 (TRO) | **近似** | `RefineEssentialEpipolarLM` |
@@ -40,7 +40,8 @@
 
 | 来源 | t_err % | R_err deg/m | 备注 |
 | --- | ---: | ---: | --- |
-| **Soft ECMR Essential-R**（本仓 Soft：保留 E 的 R，PnP 只供 t） | **7.89** | **0.026** | 姿态：`runs/soft_rt/{00..10}/poses.txt` |
+| **Soft ECMR Essential-R + fixed left descriptor**（本仓 Soft） | **7.45** | **0.025** | 姿态：`runs/soft_fdesc_batch/{00..10}/poses.txt`（PR 中；相对 Essential-R-only **7.89 / 0.026**） |
+| Soft ECMR Essential-R（无固定描述子跟踪） | 7.89 | 0.026 | 姿态：`runs/soft_rt/{00..10}/poses.txt` |
 | Soft2-ish modular（`--motion soft2`，BA=3，MHPC=1） | 10.73 | 0.035 | 姿态：`runs/soft2/{00..10}/poses.txt` |
 | Soft modular prior（PnP 覆盖 R） | 65.86 | 0.295 | 姿态：`runs/soft/{00..10}/poses.txt` |
 | 社区 SOFT-VO（修补） | 78.46 | 0.557 | 流水线基线 |
