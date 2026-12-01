@@ -265,27 +265,41 @@ void AppendSymResiduals(const std::vector<Corr>& corrs, const cv::Mat& E, Eigen:
   }
 }
 
-std::vector<Corr> ChainSkipCorrs(const Soft2MotionEdge& e01, const Soft2MotionEdge& e12,
-                                 const cv::Mat& Kinv, float max_px) {
-  std::vector<Corr> out;
+int NearestIndex(const std::vector<cv::Point2f>& pts, const cv::Point2f& q, float max_px) {
   const float max2 = max_px * max_px;
-  for (size_t i = 0; i < e01.pts_newer.size(); ++i) {
-    const cv::Point2f& mid_a = e01.pts_newer[i];
-    int best = -1;
-    float best_d2 = max2;
-    for (size_t j = 0; j < e12.pts_older.size(); ++j) {
-      const cv::Point2f& mid_b = e12.pts_older[j];
-      const float dx = mid_a.x - mid_b.x, dy = mid_a.y - mid_b.y;
-      const float d2 = dx * dx + dy * dy;
-      if (d2 < best_d2) {
-        best_d2 = d2;
-        best = static_cast<int>(j);
-      }
+  int best = -1;
+  float best_d2 = max2;
+  for (size_t j = 0; j < pts.size(); ++j) {
+    const float dx = q.x - pts[j].x, dy = q.y - pts[j].y;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      best = static_cast<int>(j);
     }
-    if (best < 0) continue;
-    // Skip edge: newer=frame2 (e12.pts_newer), older=frame0 (e01.pts_older)
-    out.push_back({NormalizePixel(e12.pts_newer[static_cast<size_t>(best)], Kinv),
-                   NormalizePixel(e01.pts_older[i], Kinv)});
+  }
+  return best;
+}
+
+/// Chain matches across edges[i0..i1] (inclusive) → skip corr (newer=end, older=start).
+std::vector<Corr> ChainSkipAcross(const std::vector<Soft2MotionEdge>& edges, size_t i0,
+                                  size_t i1, const cv::Mat& Kinv, float max_px) {
+  std::vector<Corr> out;
+  if (i1 <= i0 || i1 >= edges.size()) return out;
+  out.reserve(edges[i0].pts_older.size() / 4);
+  for (size_t a = 0; a < edges[i0].pts_older.size(); ++a) {
+    size_t idx = a;
+    bool ok = true;
+    for (size_t e = i0; e < i1; ++e) {
+      const int mid = NearestIndex(edges[e + 1].pts_older, edges[e].pts_newer[idx], max_px);
+      if (mid < 0) {
+        ok = false;
+        break;
+      }
+      idx = static_cast<size_t>(mid);
+    }
+    if (!ok) continue;
+    out.push_back({NormalizePixel(edges[i1].pts_newer[idx], Kinv),
+                   NormalizePixel(edges[i0].pts_older[a], Kinv)});
   }
   return out;
 }
@@ -307,6 +321,27 @@ void UnpackEdgeParams(const Eigen::VectorXd& x, int offset, Soft2MotionEdge& e) 
   e.t_unit = UnitFromSpherical(x[offset + 3], x[offset + 4]);
 }
 
+/// Compose edges[i0..i1] using relative scales sr[i]=scale_i/scale_0 (sr[0]=1).
+bool ComposeSkipRtRel(const std::vector<Soft2MotionEdge>& edges, const Eigen::VectorXd& sr,
+                      size_t i0, size_t i1, cv::Mat& R_out, cv::Mat& t_unit_out) {
+  if (i1 < i0 || i1 >= edges.size() || sr.size() < static_cast<Eigen::Index>(edges.size()))
+    return false;
+  cv::Mat R = cv::Mat::eye(3, 3, CV_64F);
+  cv::Mat t = cv::Mat::zeros(3, 1, CV_64F);
+  for (size_t e = i0; e <= i1; ++e) {
+    if (edges[e].R.empty() || edges[e].t_unit.empty()) return false;
+    const double s = sr[static_cast<Eigen::Index>(e)];
+    if (!(s > 1e-9)) return false;
+    t = R * (s * edges[e].t_unit) + t;
+    R = R * edges[e].R;
+  }
+  const double n = cv::norm(t);
+  if (n < 1e-12) return false;
+  R_out = R;
+  t_unit_out = t / n;
+  return true;
+}
+
 }  // namespace
 
 cv::Mat EdgeToDelta(const Soft2MotionEdge& e) {
@@ -317,9 +352,102 @@ cv::Mat EdgeToDelta(const Soft2MotionEdge& e) {
   return T;
 }
 
+bool RefineEpipolarTemporalBAWindow(const std::vector<Soft2MotionEdge>& edges, const cv::Mat& K,
+                                    std::vector<Soft2MotionEdge>& out, int max_iters) {
+  const int n_edges = static_cast<int>(edges.size());
+  if (K.empty() || n_edges < 2) return false;
+  if (n_edges == 2) {
+    Soft2MotionEdge a, b;
+    if (!RefineEpipolarTemporalBA(edges[0], edges[1], K, a, b, max_iters)) return false;
+    out = {a, b};
+    return true;
+  }
+  for (const auto& e : edges) {
+    if (e.R.empty() || e.t_unit.empty() || e.pts_newer.size() < 8 || e.pts_older.size() < 8)
+      return false;
+    if (!(e.scale > 1e-6)) return false;
+  }
+
+  cv::Mat Kinv = K.inv();
+  std::vector<std::vector<Corr>> consec(static_cast<size_t>(n_edges));
+  for (int i = 0; i < n_edges; ++i) {
+    GatherInliers(edges[static_cast<size_t>(i)].pts_newer, edges[static_cast<size_t>(i)].pts_older,
+                  Kinv, cv::Mat(), consec[static_cast<size_t>(i)]);
+    if (consec[static_cast<size_t>(i)].size() < 8) return false;
+  }
+
+  // Skip spans: every adjacent skip (i→i+2) plus the full-window skip (0→N) when N>2.
+  // Long intermediate skips with NN-chained tracks are noisy vs paper feature tracks.
+  struct SkipTerm {
+    size_t i0, i1;
+    std::vector<Corr> corrs;
+  };
+  std::vector<SkipTerm> skips;
+  auto maybe_add_skip = [&](int i0, int i1) {
+    if (i0 < 0 || i1 <= i0 || i1 >= n_edges) return;
+    auto corrs = ChainSkipAcross(edges, static_cast<size_t>(i0), static_cast<size_t>(i1), Kinv,
+                                 /*max_px=*/3.0f);
+    if (corrs.size() >= 4)
+      skips.push_back({static_cast<size_t>(i0), static_cast<size_t>(i1), std::move(corrs)});
+  };
+  for (int i0 = 0; i0 + 1 < n_edges; ++i0) maybe_add_skip(i0, i0 + 1);
+  if (n_edges > 2) maybe_add_skip(0, n_edges - 1);
+
+  // Params: 5 per edge (R, t̂) + relative scales sr[i]=s_i/s_0 for i>=1 (sr[0] fixed = 1).
+  const int n_params = 5 * n_edges + (n_edges - 1);
+  Eigen::VectorXd x(n_params);
+  for (int i = 0; i < n_edges; ++i) PackEdgeParams(edges[static_cast<size_t>(i)], x, 5 * i);
+  const double s0 = std::abs(edges[0].scale);
+  for (int i = 1; i < n_edges; ++i)
+    x[5 * n_edges + (i - 1)] = std::abs(edges[static_cast<size_t>(i)].scale) / s0;
+
+  auto residuals = [&](const Eigen::VectorXd& p, Eigen::VectorXd& r) {
+    std::vector<Soft2MotionEdge> cur = edges;
+    for (int i = 0; i < n_edges; ++i) UnpackEdgeParams(p, 5 * i, cur[static_cast<size_t>(i)]);
+    Eigen::VectorXd sr(n_edges);
+    sr[0] = 1.0;
+    for (int i = 1; i < n_edges; ++i) sr[i] = p[5 * n_edges + (i - 1)];
+
+    size_t n_res = 0;
+    for (const auto& c : consec) n_res += c.size() * 2;
+    for (const auto& s : skips) n_res += s.corrs.size() * 2;
+    r.resize(static_cast<Eigen::Index>(n_res));
+    Eigen::Index row = 0;
+    for (int i = 0; i < n_edges; ++i) {
+      cv::Mat E = EssentialFromRt(cur[static_cast<size_t>(i)].R, cur[static_cast<size_t>(i)].t_unit);
+      AppendSymResiduals(consec[static_cast<size_t>(i)], E, r, row);
+    }
+    for (const auto& s : skips) {
+      cv::Mat Rsk, tsk;
+      if (!ComposeSkipRtRel(cur, sr, s.i0, s.i1, Rsk, tsk)) continue;
+      cv::Mat E = EssentialFromRt(Rsk, tsk);
+      AppendSymResiduals(s.corrs, E, r, row);
+    }
+    if (row < r.size()) r.conservativeResize(row);
+  };
+
+  if (!SolveLm(n_params, residuals, x, max_iters)) return false;
+  for (int i = 1; i < n_edges; ++i) {
+    const double sr = x[5 * n_edges + (i - 1)];
+    if (!std::isfinite(sr) || sr < 0.02 || sr > 50.0) return false;
+  }
+
+  out = edges;
+  for (int i = 0; i < n_edges; ++i) {
+    UnpackEdgeParams(x, 5 * i, out[static_cast<size_t>(i)]);
+    // Paper: BA corrects rotation / translation *direction* only — keep metric scales.
+    out[static_cast<size_t>(i)].scale = std::abs(edges[static_cast<size_t>(i)].scale);
+    if (out[static_cast<size_t>(i)].t_unit.at<double>(2) < 0)
+      out[static_cast<size_t>(i)].t_unit = -out[static_cast<size_t>(i)].t_unit;
+  }
+  return true;
+}
+
 bool RefineEpipolarTemporalBA(const Soft2MotionEdge& e01, const Soft2MotionEdge& e12,
                               const cv::Mat& K, Soft2MotionEdge& e01_out, Soft2MotionEdge& e12_out,
                               int max_iters) {
+  // Keep the original 2-edge LM (free relative scale + single skip) — more reliable than
+  // the generic N-edge path on the default SOFT2_BA_WINDOW=3 setting.
   if (K.empty() || e01.R.empty() || e12.R.empty()) return false;
   if (e01.pts_newer.size() < 8 || e12.pts_newer.size() < 8) return false;
   if (!(e01.scale > 1e-6) || !(e12.scale > 1e-6)) return false;
@@ -329,7 +457,7 @@ bool RefineEpipolarTemporalBA(const Soft2MotionEdge& e01, const Soft2MotionEdge&
   GatherInliers(e01.pts_newer, e01.pts_older, Kinv, cv::Mat(), c01);
   GatherInliers(e12.pts_newer, e12.pts_older, Kinv, cv::Mat(), c12);
   if (c01.size() < 8 || c12.size() < 8) return false;
-  std::vector<Corr> c02 = ChainSkipCorrs(e01, e12, Kinv, /*max_px=*/3.0f);
+  std::vector<Corr> c02 = ChainSkipAcross({e01, e12}, 0, 1, Kinv, /*max_px=*/3.0f);
 
   const double sr0 = e12.scale / e01.scale;
   Eigen::VectorXd x(11);
@@ -337,14 +465,13 @@ bool RefineEpipolarTemporalBA(const Soft2MotionEdge& e01, const Soft2MotionEdge&
   PackEdgeParams(e12, x, 5);
   x[10] = sr0;
 
-  auto residuals = [&](const Eigen::VectorXd& p, Eigen::VectorXd& out) {
+  auto residuals = [&](const Eigen::VectorXd& p, Eigen::VectorXd& out_r) {
     Soft2MotionEdge a = e01, b = e12;
     UnpackEdgeParams(p, 0, a);
     UnpackEdgeParams(p, 5, b);
     const double sr = p[10];
     cv::Mat E01 = EssentialFromRt(a.R, a.t_unit);
     cv::Mat E12 = EssentialFromRt(b.R, b.t_unit);
-    // Composition with unit t01 and relative scale sr on edge12 (paper §IV-C).
     cv::Mat t02 = a.R * (sr * b.t_unit) + a.t_unit;
     const double n02 = cv::norm(t02);
     cv::Mat R02 = a.R * b.R;
@@ -353,11 +480,11 @@ bool RefineEpipolarTemporalBA(const Soft2MotionEdge& e01, const Soft2MotionEdge&
 
     const Eigen::Index n =
         static_cast<Eigen::Index>((c01.size() + c12.size() + c02.size()) * 2);
-    out.resize(n);
+    out_r.resize(n);
     Eigen::Index row = 0;
-    AppendSymResiduals(c01, E01, out, row);
-    AppendSymResiduals(c12, E12, out, row);
-    if (!c02.empty()) AppendSymResiduals(c02, E02, out, row);
+    AppendSymResiduals(c01, E01, out_r, row);
+    AppendSymResiduals(c12, E12, out_r, row);
+    if (!c02.empty()) AppendSymResiduals(c02, E02, out_r, row);
   };
 
   if (!SolveLm(11, residuals, x, max_iters)) return false;
@@ -367,7 +494,6 @@ bool RefineEpipolarTemporalBA(const Soft2MotionEdge& e01, const Soft2MotionEdge&
   e12_out = e12;
   UnpackEdgeParams(x, 0, e01_out);
   UnpackEdgeParams(x, 5, e12_out);
-  // Paper: BA corrects rotation / translation *direction* only — keep metric scales.
   e01_out.scale = std::abs(e01.scale);
   e12_out.scale = std::abs(e12.scale);
   if (e01_out.t_unit.at<double>(2) < 0) e01_out.t_unit = -e01_out.t_unit;
