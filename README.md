@@ -40,7 +40,7 @@
 
 | 来源 | t_err % | R_err deg/m | 备注 |
 | --- | ---: | ---: | --- |
-| **Soft ECMR Essential-R + fixed left descriptor**（本仓 Soft） | **7.45** | **0.025** | 姿态：`runs/soft_fdesc_batch/{00..10}/poses.txt`（PR 中；相对 Essential-R-only **7.89 / 0.026**） |
+| **Soft ECMR Essential-R + fixed left descriptor**（本仓 Soft，已合入 main） | **7.45** | **0.025** | 姿态：`runs/soft_fdesc_batch/{00..10}/poses.txt`（相对 Essential-R-only **7.89 / 0.026**） |
 | Soft ECMR Essential-R（无固定描述子跟踪） | 7.89 | 0.026 | 姿态：`runs/soft_rt/{00..10}/poses.txt` |
 | Soft2-ish modular（`--motion soft2`，BA=3，MHPC=1） | 10.73 | 0.035 | 姿态：`runs/soft2/{00..10}/poses.txt` |
 | Soft modular prior（PnP 覆盖 R） | 65.86 | 0.295 | 姿态：`runs/soft/{00..10}/poses.txt` |
