@@ -1,7 +1,7 @@
 # Soft2 gaps vs TRO 2022
 
-Canonical checklist lives in the Project store: `docs/soft2-gaps.md` (SOFT/SOFT2 Project).
+Canonical checklist: Project store `docs/soft2-gaps.md`.
 
-**This pass:** Soft2 path runs symmetric **point-to-epipolar LM** on essential inliers (`RefineEssentialEpipolarLM`) and a **joint (s, R_right)** LM (`RefineScaleAndRightExtrinsic`). Soft PnP path unchanged (`SOFT_MOTION=soft`).
+**Landed (approx):** epipolar LM on E inliers; joint (s, R_right); short-window temporal epipolar BA (`SOFT2_BA_WINDOW`); lite ground MHPC filter (`SOFT2_MHPC=1`).
 
-Still open: epipolar temporal BA, MHPC, kittical, dropping the triangulation scale seed. Do **not** claim Soft2 board parity.
+**Still open:** full paper BA/MHPC, 3D-free scale seed, kittical. Soft PnP path remains default (`SOFT_MOTION=soft`).

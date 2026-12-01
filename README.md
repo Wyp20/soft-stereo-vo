@@ -41,13 +41,13 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 OMP_NUM_THREADS=4 nice -n 15 ./build/apps/soft_kitti \
   /data/kitti/odometry/sequences/04 runs/soft/04/poses.txt
-# Soft2-ish motion (essential R + stereo scale; see docs/soft2-gaps.md):
-SOFT_MOTION=soft2 OMP_NUM_THREADS=4 nice -n 15 ./build/apps/soft_kitti \
-  /data/kitti/odometry/sequences/04 runs/soft2/04/poses.txt --motion soft2
-# Batch 00–10:
+# Soft2-ish (epipolar LM + joint extrinsics + optional BA/MHPC):
+SOFT_MOTION=soft2 SOFT2_BA_WINDOW=3 SOFT2_MHPC=1 OMP_NUM_THREADS=4 nice -n 15 \
+  ./build/apps/soft_kitti /data/kitti/odometry/sequences/04 runs/soft2/04/poses.txt --motion soft2
+# Batch 00–10 (Soft path):
 OMP_NUM_THREADS=4 nice -n 15 ./scripts/run_soft_sequences.sh
 python3 python/eval_kitti_relative.py --gt /data/kitti/odometry/poses --est runs/soft
-# Env: SOFT_MAX_FRAMES, SOFT_QUIET, SOFT_MOTION, FORCE=1 to redo poses
+# Env: SOFT_MAX_FRAMES, SOFT_QUIET, SOFT_MOTION, SOFT2_BA_WINDOW, SOFT2_MHPC, FORCE=1
 ```
 
 

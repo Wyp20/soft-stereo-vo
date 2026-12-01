@@ -25,4 +25,23 @@ bool RefineScaleAndRightExtrinsic(const std::vector<cv::Point2f>& pts_l0,
                                   const cv::Mat& t_hat, double baseline,
                                   cv::Mat& R_right_io, double& scale_io, int max_iters = 20);
 
+/// One consecutive left-camera motion for temporal epipolar BA.
+/// Convention matches recoverPose(E, newer, older): X_older = R X_newer + scale * t_unit.
+struct Soft2MotionEdge {
+  std::vector<cv::Point2f> pts_newer;
+  std::vector<cv::Point2f> pts_older;
+  cv::Mat R;
+  cv::Mat t_unit;
+  double scale{1.0};
+};
+
+/// Short-window (3 poses / 2 edges) epipolar-line BA: refine consecutive E's + relative
+/// scale with skip-edge (0–2) costs from chained tracks. Updates R/t_unit; keeps |scale|.
+bool RefineEpipolarTemporalBA(const Soft2MotionEdge& e01, const Soft2MotionEdge& e12,
+                              const cv::Mat& K, Soft2MotionEdge& e01_out, Soft2MotionEdge& e12_out,
+                              int max_iters = 12);
+
+/// Build 4x4 delta from Soft2MotionEdge (R | scale*t_unit).
+cv::Mat EdgeToDelta(const Soft2MotionEdge& e);
+
 }  // namespace soft::motion

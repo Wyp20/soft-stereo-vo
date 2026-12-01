@@ -30,7 +30,7 @@ SOFT modules implemented and wired in `soft_kitti`:
 - `matching::CircularMatch` — bin search L0→R0→R1→L1 + NCC
 - `motion::EstimateDeltaSoft` — essential + stereo PnP (default `SOFT_MOTION=soft`)
 - `motion::EstimateDeltaSoft` — essential + stereo PnP (`SOFT_MOTION=soft`)
-- `motion::EstimateDeltaSoft2` — epipolar LM on E inliers + joint (s, R_right) (`SOFT_MOTION=soft2`); still no temporal BA / MHPC
+- `motion::EstimateDeltaSoft2` — epipolar LM + joint (s, R_right)
+- Driver Soft2 extras: temporal epipolar BA (`SOFT2_BA_WINDOW`), lite MHPC (`SOFT2_MHPC`)
 
-KITTI **04** Soft smoke: match avg ≈149. Soft 00–10 ≈65.9% / 0.295 deg/m. Soft2 04 smoke after LM: t% ≈12.5.  
-Gaps: Project store / repo `docs/soft2-gaps.md`.
+KITTI Soft 00–10 ≈65.9% / 0.295. Soft2 04 (+BA+MHPC) ≈12.1% t. Gaps: `docs/soft2-gaps.md`.

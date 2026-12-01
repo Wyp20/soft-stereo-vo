@@ -251,4 +251,128 @@ bool RefineScaleAndRightExtrinsic(const std::vector<cv::Point2f>& pts_l0,
   return true;
 }
 
+namespace {
+
+void AppendSymResiduals(const std::vector<Corr>& corrs, const cv::Mat& E, Eigen::VectorXd& out,
+                        Eigen::Index& row) {
+  for (const auto& c : corrs) {
+    cv::Mat xa = (cv::Mat_<double>(3, 1) << c.a[0], c.a[1], c.a[2]);
+    cv::Mat xb = (cv::Mat_<double>(3, 1) << c.b[0], c.b[1], c.b[2]);
+    cv::Mat l0 = E.t() * xb;
+    cv::Mat l1 = E * xa;
+    out(row++) = PointLineDist(c.a, {l0.at<double>(0), l0.at<double>(1), l0.at<double>(2)});
+    out(row++) = PointLineDist(c.b, {l1.at<double>(0), l1.at<double>(1), l1.at<double>(2)});
+  }
+}
+
+std::vector<Corr> ChainSkipCorrs(const Soft2MotionEdge& e01, const Soft2MotionEdge& e12,
+                                 const cv::Mat& Kinv, float max_px) {
+  std::vector<Corr> out;
+  const float max2 = max_px * max_px;
+  for (size_t i = 0; i < e01.pts_newer.size(); ++i) {
+    const cv::Point2f& mid_a = e01.pts_newer[i];
+    int best = -1;
+    float best_d2 = max2;
+    for (size_t j = 0; j < e12.pts_older.size(); ++j) {
+      const cv::Point2f& mid_b = e12.pts_older[j];
+      const float dx = mid_a.x - mid_b.x, dy = mid_a.y - mid_b.y;
+      const float d2 = dx * dx + dy * dy;
+      if (d2 < best_d2) {
+        best_d2 = d2;
+        best = static_cast<int>(j);
+      }
+    }
+    if (best < 0) continue;
+    // Skip edge: newer=frame2 (e12.pts_newer), older=frame0 (e01.pts_older)
+    out.push_back({NormalizePixel(e12.pts_newer[static_cast<size_t>(best)], Kinv),
+                   NormalizePixel(e01.pts_older[i], Kinv)});
+  }
+  return out;
+}
+
+void PackEdgeParams(const Soft2MotionEdge& e, Eigen::VectorXd& x, int offset) {
+  cv::Mat r = RodriguesVec(e.R);
+  double th = 0, ph = 0;
+  SphericalFromUnit(e.t_unit, th, ph);
+  x[offset + 0] = r.at<double>(0);
+  x[offset + 1] = r.at<double>(1);
+  x[offset + 2] = r.at<double>(2);
+  x[offset + 3] = th;
+  x[offset + 4] = ph;
+}
+
+void UnpackEdgeParams(const Eigen::VectorXd& x, int offset, Soft2MotionEdge& e) {
+  e.R = RotationFromVec(
+      (cv::Mat_<double>(3, 1) << x[offset], x[offset + 1], x[offset + 2]));
+  e.t_unit = UnitFromSpherical(x[offset + 3], x[offset + 4]);
+}
+
+}  // namespace
+
+cv::Mat EdgeToDelta(const Soft2MotionEdge& e) {
+  cv::Mat T = cv::Mat::eye(4, 4, CV_64F);
+  e.R.copyTo(T(cv::Rect(0, 0, 3, 3)));
+  cv::Mat t = e.scale * e.t_unit;
+  t.copyTo(T(cv::Rect(3, 0, 1, 3)));
+  return T;
+}
+
+bool RefineEpipolarTemporalBA(const Soft2MotionEdge& e01, const Soft2MotionEdge& e12,
+                              const cv::Mat& K, Soft2MotionEdge& e01_out, Soft2MotionEdge& e12_out,
+                              int max_iters) {
+  if (K.empty() || e01.R.empty() || e12.R.empty()) return false;
+  if (e01.pts_newer.size() < 8 || e12.pts_newer.size() < 8) return false;
+  if (!(e01.scale > 1e-6) || !(e12.scale > 1e-6)) return false;
+
+  cv::Mat Kinv = K.inv();
+  std::vector<Corr> c01, c12;
+  GatherInliers(e01.pts_newer, e01.pts_older, Kinv, cv::Mat(), c01);
+  GatherInliers(e12.pts_newer, e12.pts_older, Kinv, cv::Mat(), c12);
+  if (c01.size() < 8 || c12.size() < 8) return false;
+  std::vector<Corr> c02 = ChainSkipCorrs(e01, e12, Kinv, /*max_px=*/3.0f);
+
+  const double sr0 = e12.scale / e01.scale;
+  Eigen::VectorXd x(11);
+  PackEdgeParams(e01, x, 0);
+  PackEdgeParams(e12, x, 5);
+  x[10] = sr0;
+
+  auto residuals = [&](const Eigen::VectorXd& p, Eigen::VectorXd& out) {
+    Soft2MotionEdge a = e01, b = e12;
+    UnpackEdgeParams(p, 0, a);
+    UnpackEdgeParams(p, 5, b);
+    const double sr = p[10];
+    cv::Mat E01 = EssentialFromRt(a.R, a.t_unit);
+    cv::Mat E12 = EssentialFromRt(b.R, b.t_unit);
+    // Composition with unit t01 and relative scale sr on edge12 (paper §IV-C).
+    cv::Mat t02 = a.R * (sr * b.t_unit) + a.t_unit;
+    const double n02 = cv::norm(t02);
+    cv::Mat R02 = a.R * b.R;
+    cv::Mat E02 =
+        (n02 > 1e-12) ? EssentialFromRt(R02, t02 / n02) : EssentialFromRt(R02, a.t_unit);
+
+    const Eigen::Index n =
+        static_cast<Eigen::Index>((c01.size() + c12.size() + c02.size()) * 2);
+    out.resize(n);
+    Eigen::Index row = 0;
+    AppendSymResiduals(c01, E01, out, row);
+    AppendSymResiduals(c12, E12, out, row);
+    if (!c02.empty()) AppendSymResiduals(c02, E02, out, row);
+  };
+
+  if (!SolveLm(11, residuals, x, max_iters)) return false;
+  if (!std::isfinite(x[10]) || x[10] < 0.05 || x[10] > 20.0) return false;
+
+  e01_out = e01;
+  e12_out = e12;
+  UnpackEdgeParams(x, 0, e01_out);
+  UnpackEdgeParams(x, 5, e12_out);
+  // Paper: BA corrects rotation / translation *direction* only — keep metric scales.
+  e01_out.scale = std::abs(e01.scale);
+  e12_out.scale = std::abs(e12.scale);
+  if (e01_out.t_unit.at<double>(2) < 0) e01_out.t_unit = -e01_out.t_unit;
+  if (e12_out.t_unit.at<double>(2) < 0) e12_out.t_unit = -e12_out.t_unit;
+  return true;
+}
+
 }  // namespace soft::motion

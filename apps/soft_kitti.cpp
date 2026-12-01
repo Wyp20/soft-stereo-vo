@@ -2,10 +2,13 @@
 #include "soft/features/detector.hpp"
 #include "soft/io/kitti_io.hpp"
 #include "soft/matching/circular_match.hpp"
+#include "soft/matching/mhpc.hpp"
+#include "soft/motion/soft2_epipolar.hpp"
 #include "soft/motion/soft_motion.hpp"
 
 #include <algorithm>
 #include <cstdlib>
+#include <deque>
 #include <iostream>
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -19,7 +22,9 @@ static void usage() {
       << "Env:\n"
       << "  SOFT_MAX_FRAMES  max frame pairs (default: all)\n"
       << "  SOFT_QUIET       reduce per-frame logs\n"
-      << "  SOFT_MOTION      soft (default) | soft2\n";
+      << "  SOFT_MOTION      soft (default) | soft2\n"
+      << "  SOFT2_BA_WINDOW  temporal BA pose count (default 3; 0 disables)\n"
+      << "  SOFT2_MHPC=1     enable light ground MHPC filter (soft2)\n";
 }
 
 static bool Quiet() { return std::getenv("SOFT_QUIET") != nullptr; }
@@ -51,6 +56,29 @@ static std::string ResolveOutPoses(int argc, char** argv) {
   return "poses.txt";
 }
 
+static soft::motion::Soft2MotionEdge EdgeFromMatchesDelta(
+    const std::vector<soft::matching::QuadMatch>& matches, const cv::Mat& delta) {
+  soft::motion::Soft2MotionEdge e;
+  e.pts_newer.reserve(matches.size());
+  e.pts_older.reserve(matches.size());
+  for (const auto& m : matches) {
+    e.pts_newer.emplace_back(static_cast<float>(m.left_t1.x), static_cast<float>(m.left_t1.y));
+    e.pts_older.emplace_back(static_cast<float>(m.left_t0.x), static_cast<float>(m.left_t0.y));
+  }
+  e.R = delta(cv::Rect(0, 0, 3, 3)).clone();
+  cv::Mat t = delta(cv::Rect(3, 0, 1, 3)).clone();
+  e.scale = cv::norm(t);
+  e.t_unit = (e.scale > 1e-9) ? (t / e.scale) : cv::Mat::zeros(3, 1, CV_64F);
+  return e;
+}
+
+static cv::Mat KFromCalib(const soft::motion::StereoCalib& calib) {
+  cv::Mat K = cv::Mat::eye(3, 3, CV_64F);
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c) K.at<double>(r, c) = calib.P_left.at<double>(r, c);
+  return K;
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) {
     usage();
@@ -62,11 +90,22 @@ int main(int argc, char** argv) {
   const std::string out_poses = ResolveOutPoses(argc, argv);
   const soft::motion::MotionMode motion_mode = ResolveMotionMode(argc, argv);
 
+  int ba_window = 3;
+  if (const char* env = std::getenv("SOFT2_BA_WINDOW")) ba_window = std::atoi(env);
+  const bool use_ba = (motion_mode == soft::motion::MotionMode::kSoft2) && ba_window >= 3;
+  const bool use_mhpc =
+      (motion_mode == soft::motion::MotionMode::kSoft2) &&
+      (std::getenv("SOFT2_MHPC") != nullptr) && (std::string(std::getenv("SOFT2_MHPC")) != "0");
+
   auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
   soft::motion::StereoCalib calib{calib_raw.P_left, calib_raw.P_right};
+  const cv::Mat K = KFromCalib(calib);
   auto paths = soft::io::ListKittiSequence(seq);
   std::cout << "soft_kitti: " << paths.left.size() << " frames from " << seq
-            << " motion=" << soft::motion::MotionModeName(motion_mode) << "\n";
+            << " motion=" << soft::motion::MotionModeName(motion_mode);
+  if (use_ba) std::cout << " ba_window=" << ba_window;
+  if (use_mhpc) std::cout << " mhpc=1";
+  std::cout << "\n";
   std::cout << "P0(0,0)=" << calib.P_left.at<double>(0, 0)
             << " P1(0,3)=" << calib.P_right.at<double>(0, 3) << "\n";
 
@@ -101,6 +140,9 @@ int main(int argc, char** argv) {
   size_t match_min = static_cast<size_t>(-1);
   size_t match_max = 0;
   int motion_frames = 0;
+  int ba_runs = 0;
+
+  std::deque<soft::motion::Soft2MotionEdge> ba_edges;
 
   for (int i = 0; i < max_pairs; ++i) {
     cv::Mat img_l1 = cv::imread(paths.left[static_cast<size_t>(i + 1)], cv::IMREAD_COLOR);
@@ -118,6 +160,7 @@ int main(int argc, char** argv) {
 
     auto matches = soft::matching::CircularMatch(bank_l0, bank_r0, bank_r1, bank_l1, match_params,
                                                  img_l0, img_r0, img_r1, img_l1);
+    if (use_mhpc) soft::matching::FilterGroundMatchesMhpc(matches, img_l0, img_r0);
     const size_t n_m = matches.size();
     match_sum += n_m;
     match_min = std::min(match_min, n_m);
@@ -130,6 +173,31 @@ int main(int argc, char** argv) {
       ++motion_frames;
     }
     poses.push_back(pose.clone());
+
+    if (use_ba && step > 1e-6) {
+      ba_edges.push_back(EdgeFromMatchesDelta(matches, delta));
+      while (static_cast<int>(ba_edges.size()) > ba_window - 1) ba_edges.pop_front();
+      // Short window (default 3 poses / 2 edges); run every ba_window steps (paper §IV-C).
+      if (static_cast<int>(ba_edges.size()) == ba_window - 1 && ((i + 1) % ba_window == 0) &&
+          static_cast<int>(poses.size()) >= ba_window) {
+        soft::motion::Soft2MotionEdge o0, o1;
+        if (RefineEpipolarTemporalBA(ba_edges[0], ba_edges[1], K, o0, o1)) {
+          cv::Mat T_raw =
+              soft::motion::EdgeToDelta(ba_edges[0]) * soft::motion::EdgeToDelta(ba_edges[1]);
+          cv::Mat T_ba = soft::motion::EdgeToDelta(o0) * soft::motion::EdgeToDelta(o1);
+          cv::Mat corr = T_raw.inv() * T_ba;
+          // Dampen large corrections (keep VO smooth; paper applies small SE(3) fix).
+          const double corr_t = cv::norm(corr(cv::Rect(3, 0, 1, 3)));
+          if (corr_t < 0.5) {
+            pose = pose * corr;
+            poses.back() = pose.clone();
+            ba_edges[0] = o0;
+            ba_edges[1] = o1;
+            ++ba_runs;
+          }
+        }
+      }
+    }
 
     if (!Quiet() || (i % 50 == 0)) {
       std::cout << "frame " << i << "/" << max_pairs << " matches=" << n_m
@@ -154,6 +222,8 @@ int main(int argc, char** argv) {
   std::cout << "match stats: avg=" << match_avg
             << " min=" << (match_min == static_cast<size_t>(-1) ? 0 : match_min)
             << " max=" << match_max << " motion_frames=" << motion_frames << "/" << max_pairs
-            << " motion=" << soft::motion::MotionModeName(motion_mode) << "\n";
+            << " motion=" << soft::motion::MotionModeName(motion_mode);
+  if (use_ba) std::cout << " ba_runs=" << ba_runs;
+  std::cout << "\n";
   return 0;
 }

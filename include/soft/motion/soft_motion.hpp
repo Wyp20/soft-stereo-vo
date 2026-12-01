@@ -13,7 +13,7 @@ struct StereoCalib {
 
 enum class MotionMode {
   kSoft = 0,   ///< Essential init + stereo PnP (SOFT-like 3D–2D translation).
-  kSoft2 = 1,  ///< Essential R + scaled t̂ (Soft2-ish 2D–2D + stereo scale; no BA/extrinsics).
+  kSoft2 = 1,  ///< Soft2-ish: epipolar LM + joint (s,R_right); optional temporal BA in driver.
 };
 
 MotionMode ParseMotionMode(const std::string& name);
@@ -23,8 +23,8 @@ const char* MotionModeName(MotionMode mode);
 cv::Mat EstimateDeltaSoft(const std::vector<matching::QuadMatch>& matches,
                           const StereoCalib& calib);
 
-/// Soft2-ish first cut: keep essential R; scale unit translation from dual stereo 3D.
-/// Not paper Soft2 (no point-line LM, no online R_right, no epipolar BA, no MHPC).
+/// Soft2-ish frame-to-frame motion (epipolar LM + joint scale/extrinsics). Temporal BA is
+/// applied in soft_kitti when SOFT2_BA_WINDOW>=3. Still not full TRO Soft2 (no MHPC yet).
 cv::Mat EstimateDeltaSoft2(const std::vector<matching::QuadMatch>& matches,
                            const StereoCalib& calib);
 
