@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | Blob/角点检测 + 固定描述子 | SOFT (ECMR) | **近似** | `soft::features::Detect`；非作者前端逐像素复刻 |
 | 环形立体+时序匹配 + NCC | SOFT | **近似** | `CircularMatch`；分桶搜索 + NCC |
-| Essential R + 立体尺度 / PnP t | SOFT | **近似** | 默认 `--motion soft`：`EstimateDeltaSoft` |
+| Essential R + 立体尺度 / PnP t | SOFT | **对齐（近似实现）** | 默认 `--motion soft`：保留 Essential R，PnP 只供 t（有效深度 + E 内点） |
 | 点到极线对称度量 + 全内点迭代 E | Soft2 (TRO) | **近似** | `RefineEssentialEpipolarLM` |
 | 纯 2D–2D R + t 方向 | Soft2 | **对齐** | Soft2 路径保留 essential R |
 | 联合尺度 + 在线右目外参 | Soft2 | **部分** | `RefineScaleAndRightExtrinsic`；尺度仍用 3D 种子 |
@@ -40,13 +40,14 @@
 
 | 来源 | t_err % | R_err deg/m | 备注 |
 | --- | ---: | ---: | --- |
-| **Soft2-ish modular**（本仓 `--motion soft2`，BA=3，MHPC=1） | **10.73** | **0.035** | 姿态：`runs/soft2/{00..10}/poses.txt` |
-| Soft modular（本仓默认 Soft/PnP） | 65.86 | 0.295 | 姿态：`runs/soft/{00..10}/poses.txt` |
+| **Soft ECMR Essential-R**（本仓 Soft：保留 E 的 R，PnP 只供 t） | **7.89** | **0.026** | 姿态：`runs/soft_rt/{00..10}/poses.txt` |
+| Soft2-ish modular（`--motion soft2`，BA=3，MHPC=1） | 10.73 | 0.035 | 姿态：`runs/soft2/{00..10}/poses.txt` |
+| Soft modular prior（PnP 覆盖 R） | 65.86 | 0.295 | 姿态：`runs/soft/{00..10}/poses.txt` |
 | 社区 SOFT-VO（修补） | 78.46 | 0.557 | 流水线基线 |
-| 榜单 Soft2（TRO + kittical） | ≈0.53 | ≈0.0009 | 作者流水线；本仓仍约 **20×** 差（t%） |
+| 榜单 Soft2（TRO + kittical） | ≈0.53 | ≈0.0009 | 作者流水线 |
 | 榜单 SOFT（ECMR 线） | ≈0.88 | ≈0.0022 | 作者流水线 |
 
-Soft2 分序列摘要：最好约 seq 05 **6.3%**、07 **7.0%**；最差约 06 **18.3%**、00 **15.6%**。完整表见 Project store `soft2-modular-results.md` / `soft-modular-results.md`。
+Soft Essential-R 相对 prior Soft：AVG **65.86% → 7.89%**（seq04 **4.03% → 2.34%**）。完整表见 Project store `soft-essential-r-results.md`。
 
 ## 轨迹图（估计 vs GT）
 
