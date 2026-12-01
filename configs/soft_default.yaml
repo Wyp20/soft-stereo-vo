@@ -1,0 +1,17 @@
+%YAML:1.0
+# Default SOFT-ish runtime parameters (to be read by apps once Config module lands)
+
+features:
+  nms_range: 15
+
+matching:
+  bin_size: 50
+  radius_px: 50
+  stereo_y_tol: 2.0
+  pattern_l1_tol: 5000.0
+  ncc_window: 25
+  ncc_tol: 0.90
+
+runtime:
+  omp_threads: 4
+  opencv_threads: 4

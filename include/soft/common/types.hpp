@@ -1,0 +1,32 @@
+#pragma once
+
+#include <Eigen/Core>
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace soft {
+
+enum class FeatureClass : std::uint8_t {
+  kBlobMax = 0,
+  kBlobMin = 1,
+  kCornerMax = 2,
+  kCornerMin = 3,
+};
+
+struct SoftPoint {
+  double x{0};
+  double y{0};
+  double strength{0};
+  int age{0};
+  FeatureClass cls{FeatureClass::kBlobMax};
+  Eigen::Matrix<double, 24, 1> pattern{Eigen::Matrix<double, 24, 1>::Zero()};
+};
+
+using SoftPointSet = std::vector<SoftPoint>;
+/// Four class buckets: blob+/blob-/corner+/corner-
+using SoftPointBank = std::array<SoftPointSet, 4>;
+
+using Pose4d = Eigen::Matrix4d;
+
+}  // namespace soft

@@ -1,0 +1,53 @@
+# soft-stereo-vo
+
+Modular **stereo visual odometry** aiming at the SOFT → Soft2 lineage (Cvišić et al.) on [KITTI odometry](https://www.cvlibs.net/datasets/kitti/eval_odometry.php).
+
+> **Not** the authors’ official code. **Not** a claim of KITTI leaderboard accuracy.  
+> A patched community [SOFT-VO](https://github.com/jingyushi/SOFT-VO) run on this machine scored ~**78% / 0.56 deg/m** on sequences 00–10 — a *pipeline* baseline only. See the Project store doc [`soft-baseline-results.md`](https://github.com/Wyp20/soft-stereo-vo/blob/main/docs/baseline-pointer.md).
+
+## Goals
+
+1. Clean, reusable C++ modules for **SOFT** (features, circular matching, R/t decoupling).
+2. Extend toward **Soft2** (point-to-epipolar-line metric, online extrinsics, MHPC, epipolar BA) with an explicit gaps doc vs the TRO paper.
+3. KITTI gray stereo **00–10**, default calib first; optional [kittical](https://bitbucket.org/unizg-fer-lamor/kittical) later.
+
+Third-party experiments stay under `/home/wyp/soft-kitti/` on the author machine. **This repo is the product** — ideas may be reused; unfinished SOFT-VO is not vendored here.
+
+## Layout
+
+```text
+include/soft/   public headers (common, features, matching, motion, calib, io)
+src/            module implementations
+apps/           soft_kitti driver (stub → full VO)
+python/         KITTI-style relative eval
+configs/        runtime YAML
+docs/           architecture notes
+```
+
+## Data (this machine)
+
+```text
+/data/kitti/odometry/
+  sequences/00..10/{image_0,image_1,calib.txt,times.txt}
+  poses/00.txt .. 10.txt
+```
+
+Do not duplicate the full gray pack under the repo.
+
+## Build
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+# ./build/apps/soft_kitti --help
+```
+
+Dependencies: CMake ≥ 3.16, C++17, OpenCV 4, Eigen 3.
+
+## Resource caps
+
+Low priority on shared machines: `nice -n 15`, `OMP_NUM_THREADS=4`, OpenCV threads ≤ 4.
+
+## License
+
+MIT (see `LICENSE`). Paper algorithms remain the respective authors’ IP; this is an independent reimplementation scaffold.
