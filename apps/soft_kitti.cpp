@@ -2,18 +2,81 @@
 #include "soft/features/detector.hpp"
 #include "soft/io/kitti_io.hpp"
 #include "soft/matching/circular_match.hpp"
+#include "soft/matching/mhpc.hpp"
+#include "soft/motion/soft2_epipolar.hpp"
 #include "soft/motion/soft_motion.hpp"
 
+#include <algorithm>
+#include <cstdlib>
+#include <deque>
 #include <iostream>
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <string>
+#include <utility>
 
 static void usage() {
   std::cerr
-      << "Usage: soft_kitti <sequence_dir> [out_poses.txt]\n"
+      << "Usage: soft_kitti <sequence_dir> [out_poses.txt] [--motion soft|soft2]\n"
       << "  sequence_dir e.g. /data/kitti/odometry/sequences/04\n"
-      << "Stub driver: loads calib + lists frames; motion modules still TODO.\n";
+      << "Env:\n"
+      << "  SOFT_MAX_FRAMES  max frame pairs (default: all)\n"
+      << "  SOFT_QUIET       reduce per-frame logs\n"
+      << "  SOFT_MOTION      soft (default) | soft2\n"
+      << "  SOFT2_BA_WINDOW  temporal BA pose count (default 3; 0 disables)\n"
+      << "  SOFT2_MHPC=1     enable light ground MHPC filter (soft2)\n";
+}
+
+static bool Quiet() { return std::getenv("SOFT_QUIET") != nullptr; }
+
+static size_t CountBank(const soft::SoftPointBank& bank) {
+  size_t n = 0;
+  for (const auto& s : bank) n += s.size();
+  return n;
+}
+
+static soft::motion::MotionMode ResolveMotionMode(int argc, char** argv) {
+  for (int i = 1; i + 1 < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--motion" || a == "-m") return soft::motion::ParseMotionMode(argv[i + 1]);
+  }
+  if (const char* env = std::getenv("SOFT_MOTION")) return soft::motion::ParseMotionMode(env);
+  return soft::motion::MotionMode::kSoft;
+}
+
+static std::string ResolveOutPoses(int argc, char** argv) {
+  for (int i = 2; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--motion" || a == "-m") {
+      ++i;
+      continue;
+    }
+    if (!a.empty() && a[0] != '-') return a;
+  }
+  return "poses.txt";
+}
+
+static soft::motion::Soft2MotionEdge EdgeFromMatchesDelta(
+    const std::vector<soft::matching::QuadMatch>& matches, const cv::Mat& delta) {
+  soft::motion::Soft2MotionEdge e;
+  e.pts_newer.reserve(matches.size());
+  e.pts_older.reserve(matches.size());
+  for (const auto& m : matches) {
+    e.pts_newer.emplace_back(static_cast<float>(m.left_t1.x), static_cast<float>(m.left_t1.y));
+    e.pts_older.emplace_back(static_cast<float>(m.left_t0.x), static_cast<float>(m.left_t0.y));
+  }
+  e.R = delta(cv::Rect(0, 0, 3, 3)).clone();
+  cv::Mat t = delta(cv::Rect(3, 0, 1, 3)).clone();
+  e.scale = cv::norm(t);
+  e.t_unit = (e.scale > 1e-9) ? (t / e.scale) : cv::Mat::zeros(3, 1, CV_64F);
+  return e;
+}
+
+static cv::Mat KFromCalib(const soft::motion::StereoCalib& calib) {
+  cv::Mat K = cv::Mat::eye(3, 3, CV_64F);
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c) K.at<double>(r, c) = calib.P_left.at<double>(r, c);
+  return K;
 }
 
 int main(int argc, char** argv) {
@@ -24,23 +87,143 @@ int main(int argc, char** argv) {
   cv::setNumThreads(4);
 
   const std::string seq = argv[1];
-  const std::string out_poses = (argc >= 3) ? argv[2] : "poses.txt";
+  const std::string out_poses = ResolveOutPoses(argc, argv);
+  const soft::motion::MotionMode motion_mode = ResolveMotionMode(argc, argv);
 
-  auto calib = soft::calib::LoadKittiCalib(seq + "/calib.txt");
+  int ba_window = 3;
+  if (const char* env = std::getenv("SOFT2_BA_WINDOW")) ba_window = std::atoi(env);
+  const bool use_ba = (motion_mode == soft::motion::MotionMode::kSoft2) && ba_window >= 3;
+  const bool use_mhpc =
+      (motion_mode == soft::motion::MotionMode::kSoft2) &&
+      (std::getenv("SOFT2_MHPC") != nullptr) && (std::string(std::getenv("SOFT2_MHPC")) != "0");
+
+  auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
+  soft::motion::StereoCalib calib{calib_raw.P_left, calib_raw.P_right};
+  const cv::Mat K = KFromCalib(calib);
   auto paths = soft::io::ListKittiSequence(seq);
-  std::cout << "soft_kitti: " << paths.left.size() << " frames from " << seq << "\n";
+  std::cout << "soft_kitti: " << paths.left.size() << " frames from " << seq
+            << " motion=" << soft::motion::MotionModeName(motion_mode);
+  if (use_ba) std::cout << " ba_window=" << ba_window;
+  if (use_mhpc) std::cout << " mhpc=1";
+  std::cout << "\n";
   std::cout << "P0(0,0)=" << calib.P_left.at<double>(0, 0)
             << " P1(0,3)=" << calib.P_right.at<double>(0, 3) << "\n";
 
-  if (paths.left.empty()) {
-    std::cerr << "No frames\n";
+  if (paths.left.size() < 2) {
+    std::cerr << "Need at least 2 stereo frames\n";
     return 2;
   }
 
-  // Identity trajectory stub (modules not yet producing motion).
-  std::vector<cv::Mat> poses(paths.left.size(), cv::Mat::eye(4, 4, CV_64F));
+  int max_pairs = static_cast<int>(paths.left.size()) - 1;
+  if (const char* env = std::getenv("SOFT_MAX_FRAMES")) {
+    max_pairs = std::min(max_pairs, std::atoi(env));
+  }
+
+  soft::features::DetectorParams det_params;
+  soft::matching::MatchParams match_params;
+
+  cv::Mat img_l0 = cv::imread(paths.left[0], cv::IMREAD_COLOR);
+  cv::Mat img_r0 = cv::imread(paths.right[0], cv::IMREAD_COLOR);
+  if (img_l0.empty() || img_r0.empty()) {
+    std::cerr << "Failed to read frame 0\n";
+    return 3;
+  }
+  soft::SoftPointBank bank_l0 = soft::features::Detect(img_l0, det_params);
+  soft::SoftPointBank bank_r0 = soft::features::Detect(img_r0, det_params);
+
+  std::vector<cv::Mat> poses;
+  poses.reserve(paths.left.size());
+  cv::Mat pose = cv::Mat::eye(4, 4, CV_64F);
+  poses.push_back(pose.clone());
+
+  size_t match_sum = 0;
+  size_t match_min = static_cast<size_t>(-1);
+  size_t match_max = 0;
+  int motion_frames = 0;
+  int ba_runs = 0;
+
+  std::deque<soft::motion::Soft2MotionEdge> ba_edges;
+
+  for (int i = 0; i < max_pairs; ++i) {
+    cv::Mat img_l1 = cv::imread(paths.left[static_cast<size_t>(i + 1)], cv::IMREAD_COLOR);
+    cv::Mat img_r1 = cv::imread(paths.right[static_cast<size_t>(i + 1)], cv::IMREAD_COLOR);
+    if (img_l1.empty() || img_r1.empty()) {
+      std::cerr << "Empty image at frame " << (i + 1) << "\n";
+      poses.push_back(pose.clone());
+      img_l0 = img_l1;
+      img_r0 = img_r1;
+      continue;
+    }
+
+    soft::SoftPointBank bank_l1 = soft::features::Detect(img_l1, det_params);
+    soft::SoftPointBank bank_r1 = soft::features::Detect(img_r1, det_params);
+
+    auto matches = soft::matching::CircularMatch(bank_l0, bank_r0, bank_r1, bank_l1, match_params,
+                                                 img_l0, img_r0, img_r1, img_l1);
+    if (use_mhpc) soft::matching::FilterGroundMatchesMhpc(matches, img_l0, img_r0);
+    const size_t n_m = matches.size();
+    match_sum += n_m;
+    match_min = std::min(match_min, n_m);
+    match_max = std::max(match_max, n_m);
+
+    cv::Mat delta = soft::motion::EstimateDelta(matches, calib, motion_mode);
+    const double step = cv::norm(delta(cv::Rect(3, 0, 1, 3)));
+    if (step > 1e-6) {
+      pose = pose * delta;
+      ++motion_frames;
+    }
+    poses.push_back(pose.clone());
+
+    if (use_ba && step > 1e-6) {
+      ba_edges.push_back(EdgeFromMatchesDelta(matches, delta));
+      while (static_cast<int>(ba_edges.size()) > ba_window - 1) ba_edges.pop_front();
+      // Short window (default 3 poses / 2 edges); run every ba_window steps (paper §IV-C).
+      if (static_cast<int>(ba_edges.size()) == ba_window - 1 && ((i + 1) % ba_window == 0) &&
+          static_cast<int>(poses.size()) >= ba_window) {
+        soft::motion::Soft2MotionEdge o0, o1;
+        if (RefineEpipolarTemporalBA(ba_edges[0], ba_edges[1], K, o0, o1)) {
+          cv::Mat T_raw =
+              soft::motion::EdgeToDelta(ba_edges[0]) * soft::motion::EdgeToDelta(ba_edges[1]);
+          cv::Mat T_ba = soft::motion::EdgeToDelta(o0) * soft::motion::EdgeToDelta(o1);
+          cv::Mat corr = T_raw.inv() * T_ba;
+          // Dampen large corrections (keep VO smooth; paper applies small SE(3) fix).
+          const double corr_t = cv::norm(corr(cv::Rect(3, 0, 1, 3)));
+          if (corr_t < 0.5) {
+            pose = pose * corr;
+            poses.back() = pose.clone();
+            ba_edges[0] = o0;
+            ba_edges[1] = o1;
+            ++ba_runs;
+          }
+        }
+      }
+    }
+
+    if (!Quiet() || (i % 50 == 0)) {
+      std::cout << "frame " << i << "/" << max_pairs << " matches=" << n_m
+                << " feats_l1=" << CountBank(bank_l1) << " step=" << step
+                << " t=[" << pose.at<double>(0, 3) << "," << pose.at<double>(1, 3) << ","
+                << pose.at<double>(2, 3) << "]\n";
+    }
+
+    bank_l0 = std::move(bank_l1);
+    bank_r0 = std::move(bank_r1);
+    img_l0 = std::move(img_l1);
+    img_r0 = std::move(img_r1);
+  }
+
+  while (poses.size() < paths.left.size()) poses.push_back(pose.clone());
+
   soft::io::WriteKittiPoses(out_poses, poses);
-  std::cout << "Wrote identity poses stub → " << out_poses
-            << " (implement Detect/CircularMatch/EstimateDelta next)\n";
+
+  const double match_avg =
+      max_pairs > 0 ? static_cast<double>(match_sum) / static_cast<double>(max_pairs) : 0.0;
+  std::cout << "Wrote " << out_poses << " (" << poses.size() << " poses)\n";
+  std::cout << "match stats: avg=" << match_avg
+            << " min=" << (match_min == static_cast<size_t>(-1) ? 0 : match_min)
+            << " max=" << match_max << " motion_frames=" << motion_frames << "/" << max_pairs
+            << " motion=" << soft::motion::MotionModeName(motion_mode);
+  if (use_ba) std::cout << " ba_runs=" << ba_runs;
+  std::cout << "\n";
   return 0;
 }

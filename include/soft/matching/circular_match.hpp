@@ -23,7 +23,7 @@ struct QuadMatch {
   SoftPoint left_t1;
 };
 
-/// Circular stereo+temporal matching (SOFT). Stub until implemented.
+/// Circular stereo+temporal matching (SOFT): L0→R0→R1→L1 + NCC.
 std::vector<QuadMatch> CircularMatch(const SoftPointBank& left_t0,
                                      const SoftPointBank& right_t0,
                                      const SoftPointBank& right_t1,
