@@ -1,6 +1,7 @@
 #include "soft/calib/kitti_calib.hpp"
 #include "soft/features/detector.hpp"
 #include "soft/io/kitti_io.hpp"
+#include "soft/matching/bucket_select.hpp"
 #include "soft/matching/circular_match.hpp"
 #include "soft/matching/fixed_descriptor_track.hpp"
 #include "soft/matching/mhpc.hpp"
@@ -26,9 +27,16 @@ static void usage() {
       << "  SOFT_MOTION      soft (default) | soft2\n"
       << "  SOFT_FIXED_DESC  Soft only: fixed left-descriptor tracks (default 1; 0=off)\n"
       << "  SOFT_FIXED_DESC_RIGHT  also fix right tracks (default 0)\n"
+      << "  SOFT_ECMR_PARITY Soft only: combined ECMR stack (default 1; 0=legacy). Ablation:\n"
+      << "    SOFT_PAR_{BUCKET,TWOPASS,SUBPIX,GN}=0|1  SOFT_PAR_RADIUS/NCC/CRADIUS/B2=int\n"
       << "  SOFT_AGE_PREFER=1  prefer older SoftPoints when matching (default off)\n"
       << "  SOFT2_BA_WINDOW  temporal BA pose count (default 3; 0 disables)\n"
       << "  SOFT2_MHPC=1     enable light ground MHPC filter (soft2)\n";
+}
+
+static int EnvInt(const char* name, int def) {
+  const char* v = std::getenv(name);
+  return v ? std::atoi(v) : def;
 }
 
 static bool Quiet() { return std::getenv("SOFT_QUIET") != nullptr; }
@@ -111,6 +119,16 @@ int main(int argc, char** argv) {
   bool fixed_desc_right = false;
   if (const char* env = std::getenv("SOFT_FIXED_DESC_RIGHT")) fixed_desc_right = (std::string(env) != "0");
 
+  // Soft ECMR source-parity stack (Soft path only): radius/NCC, bucket+age, two-pass,
+  // subpixel refine on fixed-descriptor tracks, t-only GN. Sub-knobs exist for ablation.
+  const bool parity = (motion_mode == soft::motion::MotionMode::kSoft) && use_fixed_desc &&
+                      EnvInt("SOFT_ECMR_PARITY", 1) != 0;
+  const bool par_bucket = parity && EnvInt("SOFT_PAR_BUCKET", 1) != 0;
+  const bool par_twopass = parity && EnvInt("SOFT_PAR_TWOPASS", 1) != 0;
+  const bool par_subpix = parity && EnvInt("SOFT_PAR_SUBPIX", 1) != 0;
+  const bool par_gn = parity && EnvInt("SOFT_PAR_GN", 1) != 0;
+  const int par_bucket2 = EnvInt("SOFT_PAR_B2", 2);
+
   auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
   soft::motion::StereoCalib calib{calib_raw.P_left, calib_raw.P_right};
   const cv::Mat K = KFromCalib(calib);
@@ -140,6 +158,12 @@ int main(int argc, char** argv) {
 
   soft::features::DetectorParams det_params;
   soft::matching::MatchParams match_params;
+  if (parity) {
+    match_params.radius_px = EnvInt("SOFT_PAR_RADIUS", 200);
+    match_params.ncc_window = EnvInt("SOFT_PAR_NCC", 12);
+    match_params.constrained_radius_px = EnvInt("SOFT_PAR_CRADIUS", 30);
+  }
+  int twopass_ok = 0;
 
   cv::Mat img_l0 = cv::imread(paths.left[0], cv::IMREAD_COLOR);
   cv::Mat img_r0 = cv::imread(paths.right[0], cv::IMREAD_COLOR);
@@ -185,6 +209,35 @@ int main(int argc, char** argv) {
     auto matches = soft::matching::CircularMatch(bank_l0, bank_r0, bank_r1, bank_l1, match_params,
                                                  img_l0, img_r0, img_r1, img_l1);
     if (use_mhpc) soft::matching::FilterGroundMatchesMhpc(matches, img_l0, img_r0);
+
+    cv::Mat delta;
+    if (parity) {
+      const int w = img_l0.cols, h = img_l0.rows;
+      auto select = [&](const std::vector<soft::matching::QuadMatch>& in, int per_bucket) {
+        std::vector<soft::matching::QuadMatch> out =
+            par_bucket ? soft::matching::BucketSelectMatches(
+                             in, w, h, soft::matching::BucketParams{50, per_bucket, 10})
+                       : in;
+        if (par_subpix) soft::matching::RefineFixedDescriptorSubpixel(out, img_l1);
+        return out;
+      };
+      matches = select(matches, 1);
+      delta = soft::motion::EstimateDeltaSoft(matches, calib, par_gn);
+      if (par_twopass && cv::norm(delta(cv::Rect(3, 0, 1, 3))) > 1e-6) {
+        auto m2 = soft::matching::CircularMatchConstrained(
+            bank_l0, bank_r0, bank_r1, bank_l1, match_params, img_l0, img_r0, img_r1, img_l1,
+            delta, calib.P_left, calib.P_right);
+        m2 = select(m2, par_bucket2);
+        if (m2.size() >= 8) {
+          cv::Mat d2 = soft::motion::EstimateDeltaSoft(m2, calib, par_gn);
+          if (cv::norm(d2(cv::Rect(3, 0, 1, 3))) > 1e-6) {
+            delta = d2;
+            matches = std::move(m2);
+            ++twopass_ok;
+          }
+        }
+      }
+    }
     if (use_fixed_desc) {
       soft::matching::PropagateFixedDescriptorTracks(matches, bank_l1, bank_r1,
                                                     /*replace_radius_px=*/3.0, fixed_desc_right);
@@ -194,7 +247,7 @@ int main(int argc, char** argv) {
     match_min = std::min(match_min, n_m);
     match_max = std::max(match_max, n_m);
 
-    cv::Mat delta = soft::motion::EstimateDelta(matches, calib, motion_mode);
+    if (!parity) delta = soft::motion::EstimateDelta(matches, calib, motion_mode);
     const double step = cv::norm(delta(cv::Rect(3, 0, 1, 3)));
     if (step > 1e-6) {
       pose = pose * delta;
@@ -252,6 +305,10 @@ int main(int argc, char** argv) {
             << " max=" << match_max << " motion_frames=" << motion_frames << "/" << max_pairs
             << " motion=" << soft::motion::MotionModeName(motion_mode);
   if (use_fixed_desc) std::cout << " fixed_desc=1";
+  if (parity) {
+    std::cout << " parity=1 bucket=" << par_bucket << " twopass=" << par_twopass
+              << " (ok=" << twopass_ok << ") subpix=" << par_subpix << " gn=" << par_gn;
+  }
   if (use_ba) std::cout << " ba_runs=" << ba_runs;
   std::cout << "\n";
   return 0;
