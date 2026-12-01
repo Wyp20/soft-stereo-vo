@@ -28,9 +28,9 @@ SOFT modules implemented and wired in `soft_kitti`:
 
 - `features::Detect` — blob/corner 5×5 filters, NMS, 24-sample Sobel patterns
 - `matching::CircularMatch` — bin search L0→R0→R1→L1 + NCC
-- `motion::EstimateDeltaSoft` — essential + stereo PnP (default `SOFT_MOTION=soft`)
-- `motion::EstimateDeltaSoft` — essential + stereo PnP (`SOFT_MOTION=soft`)
+- `matching::PropagateFixedDescriptorTracks` — Soft ECMR §III-C: keep initial left descriptor + bump age after circular match (Soft path only; Soft2 unchanged)
+- `motion::EstimateDeltaSoft` — Essential R + stereo PnP t only (default `SOFT_MOTION=soft`)
 - `motion::EstimateDeltaSoft2` — epipolar LM + joint (s, R_right)
 - Driver Soft2 extras: temporal epipolar BA (`SOFT2_BA_WINDOW`), lite MHPC (`SOFT2_MHPC`)
 
-KITTI Soft 00–10 ≈65.9% / 0.295. Soft2-ish 00–10 ≈10.7% / 0.035 (BA+MHPC). Gaps: `docs/soft2-gaps.md`. Figures: `docs/figures/`.
+KITTI Soft Essential-R + fixed-desc 00–10 ≈7.45% / 0.025; Soft Essential-R-only ≈7.89% / 0.026; Soft2-ish ≈10.7% / 0.035. Gaps: `docs/soft2-gaps.md`. Figures: `docs/figures/`.

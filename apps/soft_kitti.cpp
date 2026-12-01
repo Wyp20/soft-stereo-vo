@@ -2,6 +2,7 @@
 #include "soft/features/detector.hpp"
 #include "soft/io/kitti_io.hpp"
 #include "soft/matching/circular_match.hpp"
+#include "soft/matching/fixed_descriptor_track.hpp"
 #include "soft/matching/mhpc.hpp"
 #include "soft/motion/soft2_epipolar.hpp"
 #include "soft/motion/soft_motion.hpp"
@@ -23,6 +24,9 @@ static void usage() {
       << "  SOFT_MAX_FRAMES  max frame pairs (default: all)\n"
       << "  SOFT_QUIET       reduce per-frame logs\n"
       << "  SOFT_MOTION      soft (default) | soft2\n"
+      << "  SOFT_FIXED_DESC  Soft only: fixed left-descriptor tracks (default 1; 0=off)\n"
+      << "  SOFT_FIXED_DESC_RIGHT  also fix right tracks (default 0)\n"
+      << "  SOFT_AGE_PREFER=1  prefer older SoftPoints when matching (default off)\n"
       << "  SOFT2_BA_WINDOW  temporal BA pose count (default 3; 0 disables)\n"
       << "  SOFT2_MHPC=1     enable light ground MHPC filter (soft2)\n";
 }
@@ -96,6 +100,16 @@ int main(int argc, char** argv) {
   const bool use_mhpc =
       (motion_mode == soft::motion::MotionMode::kSoft2) &&
       (std::getenv("SOFT2_MHPC") != nullptr) && (std::string(std::getenv("SOFT2_MHPC")) != "0");
+  // Soft ECMR §III-C fixed initial descriptor (+ age). Soft2 frontend left unchanged.
+  bool use_fixed_desc = (motion_mode == soft::motion::MotionMode::kSoft);
+  if (const char* env = std::getenv("SOFT_FIXED_DESC")) {
+    use_fixed_desc = use_fixed_desc && (std::string(env) != "0");
+  }
+  bool age_prefer = false;
+  if (const char* env = std::getenv("SOFT_AGE_PREFER")) age_prefer = (std::string(env) != "0");
+  // Seq04 A/B: left-only improves; stereo-right fixed desc + age-prefer can regress t%.
+  bool fixed_desc_right = false;
+  if (const char* env = std::getenv("SOFT_FIXED_DESC_RIGHT")) fixed_desc_right = (std::string(env) != "0");
 
   auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
   soft::motion::StereoCalib calib{calib_raw.P_left, calib_raw.P_right};
@@ -103,6 +117,11 @@ int main(int argc, char** argv) {
   auto paths = soft::io::ListKittiSequence(seq);
   std::cout << "soft_kitti: " << paths.left.size() << " frames from " << seq
             << " motion=" << soft::motion::MotionModeName(motion_mode);
+  if (use_fixed_desc) {
+    std::cout << " fixed_desc=1";
+    if (fixed_desc_right) std::cout << " fixed_desc_right=1";
+    if (age_prefer) std::cout << " age_prefer=1";
+  }
   if (use_ba) std::cout << " ba_window=" << ba_window;
   if (use_mhpc) std::cout << " mhpc=1";
   std::cout << "\n";
@@ -158,9 +177,18 @@ int main(int argc, char** argv) {
     soft::SoftPointBank bank_l1 = soft::features::Detect(img_l1, det_params);
     soft::SoftPointBank bank_r1 = soft::features::Detect(img_r1, det_params);
 
+    if (use_fixed_desc && age_prefer) {
+      soft::matching::PreferOlderTracks(bank_l0);
+      soft::matching::PreferOlderTracks(bank_r0);
+    }
+
     auto matches = soft::matching::CircularMatch(bank_l0, bank_r0, bank_r1, bank_l1, match_params,
                                                  img_l0, img_r0, img_r1, img_l1);
     if (use_mhpc) soft::matching::FilterGroundMatchesMhpc(matches, img_l0, img_r0);
+    if (use_fixed_desc) {
+      soft::matching::PropagateFixedDescriptorTracks(matches, bank_l1, bank_r1,
+                                                    /*replace_radius_px=*/3.0, fixed_desc_right);
+    }
     const size_t n_m = matches.size();
     match_sum += n_m;
     match_min = std::min(match_min, n_m);
@@ -223,6 +251,7 @@ int main(int argc, char** argv) {
             << " min=" << (match_min == static_cast<size_t>(-1) ? 0 : match_min)
             << " max=" << match_max << " motion_frames=" << motion_frames << "/" << max_pairs
             << " motion=" << soft::motion::MotionModeName(motion_mode);
+  if (use_fixed_desc) std::cout << " fixed_desc=1";
   if (use_ba) std::cout << " ba_runs=" << ba_runs;
   std::cout << "\n";
   return 0;
