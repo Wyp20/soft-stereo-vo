@@ -14,6 +14,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <string>
 #include <utility>
+#include <vector>
 
 static void usage() {
   std::cerr
@@ -23,7 +24,7 @@ static void usage() {
       << "  SOFT_MAX_FRAMES  max frame pairs (default: all)\n"
       << "  SOFT_QUIET       reduce per-frame logs\n"
       << "  SOFT_MOTION      soft (default) | soft2\n"
-      << "  SOFT2_BA_WINDOW  temporal BA pose count (default 3; 0 disables)\n"
+      << "  SOFT2_BA_WINDOW  temporal BA pose count (default 3; >=3, e.g. 5; 0 disables)\n"
       << "  SOFT2_MHPC=1     enable light ground MHPC filter (soft2)\n";
 }
 
@@ -141,6 +142,9 @@ int main(int argc, char** argv) {
   size_t match_max = 0;
   int motion_frames = 0;
   int ba_runs = 0;
+  int ba_fail_refine = 0;
+  int ba_fail_corr = 0;
+  const bool ba_debug = std::getenv("SOFT2_BA_DEBUG") != nullptr;
 
   std::deque<soft::motion::Soft2MotionEdge> ba_edges;
 
@@ -176,25 +180,48 @@ int main(int argc, char** argv) {
 
     if (use_ba && step > 1e-6) {
       ba_edges.push_back(EdgeFromMatchesDelta(matches, delta));
-      while (static_cast<int>(ba_edges.size()) > ba_window - 1) ba_edges.pop_front();
-      // Short window (default 3 poses / 2 edges); run every ba_window steps (paper §IV-C).
-      if (static_cast<int>(ba_edges.size()) == ba_window - 1 && ((i + 1) % ba_window == 0) &&
+      const int n_edges = ba_window - 1;
+      while (static_cast<int>(ba_edges.size()) > n_edges) ba_edges.pop_front();
+      // Multi-frame window (default 3 poses / 2 edges; SOFT2_BA_WINDOW=N → N-1 edges).
+      if (static_cast<int>(ba_edges.size()) == n_edges && ((i + 1) % ba_window == 0) &&
           static_cast<int>(poses.size()) >= ba_window) {
-        soft::motion::Soft2MotionEdge o0, o1;
-        if (RefineEpipolarTemporalBA(ba_edges[0], ba_edges[1], K, o0, o1)) {
-          cv::Mat T_raw =
-              soft::motion::EdgeToDelta(ba_edges[0]) * soft::motion::EdgeToDelta(ba_edges[1]);
-          cv::Mat T_ba = soft::motion::EdgeToDelta(o0) * soft::motion::EdgeToDelta(o1);
+        std::vector<soft::motion::Soft2MotionEdge> seed(ba_edges.begin(), ba_edges.end());
+        std::vector<soft::motion::Soft2MotionEdge> refined;
+        bool ok = false;
+        if (seed.size() == 2) {
+          soft::motion::Soft2MotionEdge o0, o1;
+          ok = soft::motion::RefineEpipolarTemporalBA(seed[0], seed[1], K, o0, o1);
+          if (ok) refined = {o0, o1};
+        } else {
+          ok = soft::motion::RefineEpipolarTemporalBAWindow(seed, K, refined) &&
+               refined.size() == seed.size();
+        }
+        if (ok) {
+          cv::Mat T_raw = cv::Mat::eye(4, 4, CV_64F);
+          cv::Mat T_ba = cv::Mat::eye(4, 4, CV_64F);
+          for (size_t k = 0; k < seed.size(); ++k) {
+            T_raw = T_raw * soft::motion::EdgeToDelta(seed[k]);
+            T_ba = T_ba * soft::motion::EdgeToDelta(refined[k]);
+          }
           cv::Mat corr = T_raw.inv() * T_ba;
           // Dampen large corrections (keep VO smooth; paper applies small SE(3) fix).
+          // Slightly looser gate for longer windows (correction spans more frames).
           const double corr_t = cv::norm(corr(cv::Rect(3, 0, 1, 3)));
-          if (corr_t < 0.5) {
+          const double corr_gate = (ba_window >= 5) ? 1.0 : 0.5;
+          if (corr_t < corr_gate) {
             pose = pose * corr;
             poses.back() = pose.clone();
-            ba_edges[0] = o0;
-            ba_edges[1] = o1;
+            for (size_t k = 0; k < refined.size(); ++k) ba_edges[k] = refined[k];
             ++ba_runs;
+          } else {
+            ++ba_fail_corr;
+            if (ba_debug)
+              std::cerr << "ba reject corr_t=" << corr_t << " gate=" << corr_gate << " @i=" << i
+                        << "\n";
           }
+        } else {
+          ++ba_fail_refine;
+          if (ba_debug) std::cerr << "ba refine failed @i=" << i << "\n";
         }
       }
     }
@@ -223,7 +250,9 @@ int main(int argc, char** argv) {
             << " min=" << (match_min == static_cast<size_t>(-1) ? 0 : match_min)
             << " max=" << match_max << " motion_frames=" << motion_frames << "/" << max_pairs
             << " motion=" << soft::motion::MotionModeName(motion_mode);
-  if (use_ba) std::cout << " ba_runs=" << ba_runs;
+  if (use_ba)
+    std::cout << " ba_runs=" << ba_runs << " ba_fail_refine=" << ba_fail_refine
+              << " ba_fail_corr=" << ba_fail_corr;
   std::cout << "\n";
   return 0;
 }

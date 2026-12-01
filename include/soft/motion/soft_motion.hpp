@@ -24,7 +24,8 @@ cv::Mat EstimateDeltaSoft(const std::vector<matching::QuadMatch>& matches,
                           const StereoCalib& calib);
 
 /// Soft2-ish frame-to-frame motion (epipolar LM + joint scale/extrinsics). Temporal BA is
-/// applied in soft_kitti when SOFT2_BA_WINDOW>=3. Still not full TRO Soft2 (no MHPC yet).
+/// applied in soft_kitti when SOFT2_BA_WINDOW>=3 (N-pose window + skip edges). Still not
+/// full TRO Soft2 (lite MHPC only; no kittical).
 cv::Mat EstimateDeltaSoft2(const std::vector<matching::QuadMatch>& matches,
                            const StereoCalib& calib);
 

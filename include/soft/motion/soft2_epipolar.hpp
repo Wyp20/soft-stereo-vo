@@ -35,11 +35,17 @@ struct Soft2MotionEdge {
   double scale{1.0};
 };
 
-/// Short-window (3 poses / 2 edges) epipolar-line BA: refine consecutive E's + relative
-/// scale with skip-edge (0–2) costs from chained tracks. Updates R/t_unit; keeps |scale|.
+/// Short-window (3 poses / 2 edges) epipolar-line BA. Thin wrapper around the N-edge API.
 bool RefineEpipolarTemporalBA(const Soft2MotionEdge& e01, const Soft2MotionEdge& e12,
                               const cv::Mat& K, Soft2MotionEdge& e01_out, Soft2MotionEdge& e12_out,
                               int max_iters = 12);
+
+/// Multi-frame epipolar-line BA over `edges.size()` consecutive motions (N+1 poses).
+/// Optimizes each edge R / t̂; keeps metric |scale|. Residuals: consecutive E + all skip
+/// spans chained through mid-frame matches (paper §IV-C style, still approximate).
+/// Requires >=2 edges. On success writes refined edges into `out` (same length).
+bool RefineEpipolarTemporalBAWindow(const std::vector<Soft2MotionEdge>& edges, const cv::Mat& K,
+                                    std::vector<Soft2MotionEdge>& out, int max_iters = 12);
 
 /// Build 4x4 delta from Soft2MotionEdge (R | scale*t_unit).
 cv::Mat EdgeToDelta(const Soft2MotionEdge& e);

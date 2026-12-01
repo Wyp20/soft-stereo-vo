@@ -25,10 +25,10 @@
 | 点到极线对称度量 + 全内点迭代 E | Soft2 (TRO) | **近似** | `RefineEssentialEpipolarLM` |
 | 纯 2D–2D R + t 方向 | Soft2 | **对齐** | Soft2 路径保留 essential R |
 | 联合尺度 + 在线右目外参 | Soft2 | **部分** | `RefineScaleAndRightExtrinsic`；尺度仍用 3D 种子 |
-| 极线时序 BA | Soft2 | **部分 / stub-ish** | `RefineEpipolarTemporalBA`：默认 3 位姿 / 2 边窗，非全文 N 帧 BA |
+| 极线时序 BA | Soft2 | **部分** | `RefineEpipolarTemporalBAWindow`：`SOFT2_BA_WINDOW`≥3（默认 3；可试 5）；仍非论文级 track/BA |
 | MHPC 地面匹配 | Soft2 | **部分 (lite)** | `FilterGroundMatchesMhpc`（下半图 warped NCC）；非论文多假设平面 |
 | 无 3D 种子的度量尺度 | Soft2 | **未做** | — |
-| 完整多帧 BA（N>3，全 skip 边） | Soft2 | **未做** | — |
+| 完整多帧 BA（N>3，全 skip 边） | Soft2 | **部分** | N 边窗 + 相邻/全窗 skip 已接；长窗在 seq04 上 refine 成功率仍低 |
 | 论文 MHPC + 地面平面估计 | Soft2 | **未做** | — |
 | kittical 标定 | Soft2 榜单配套 | **未做** | 仍用序列自带 `calib.txt` |
 
