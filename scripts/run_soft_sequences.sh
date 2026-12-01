@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Run modular soft_kitti on KITTI sequences 00–10 (or args), low priority.
+# Soft:   OMP_NUM_THREADS=4 nice -n 15 ./scripts/run_soft_sequences.sh
+# Soft2:  SOFT_MOTION=soft2 OMP_NUM_THREADS=4 nice -n 15 ./scripts/run_soft_sequences.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DATA="${KITTI_ROOT:-/data/kitti/odometry}"
 BIN="${ROOT}/build/apps/soft_kitti"
-OUT_ROOT="${ROOT}/runs/soft"
+MOTION="${SOFT_MOTION:-soft}"
+# Soft poses → runs/soft; Soft2 → runs/soft2 (override with SOFT_OUT_ROOT).
+OUT_ROOT="${SOFT_OUT_ROOT:-$ROOT/runs/$MOTION}"
 if [[ $# -eq 0 ]]; then
   SEQS=(00 01 02 03 04 05 06 07 08 09 10)
 else
@@ -14,10 +18,13 @@ fi
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 export OPENCV_NUM_THREADS="${OPENCV_NUM_THREADS:-4}"
 export SOFT_QUIET="${SOFT_QUIET:-1}"
-# SOFT_MOTION=soft|soft2 (default soft). Optional: MOTION_ARGS=(--motion soft2)
-MOTION_ARGS=()
-if [[ -n "${SOFT_MOTION:-}" ]]; then
-  MOTION_ARGS=(--motion "$SOFT_MOTION")
+export SOFT_MOTION="$MOTION"
+MOTION_ARGS=(--motion "$MOTION")
+
+# Soft2 BA + lite MHPC defaults for batch (disable with SOFT2_BA_WINDOW=0 / SOFT2_MHPC=0).
+if [[ "$MOTION" == "soft2" ]]; then
+  export SOFT2_BA_WINDOW="${SOFT2_BA_WINDOW:-3}"
+  export SOFT2_MHPC="${SOFT2_MHPC:-1}"
 fi
 
 if [[ ! -x "$BIN" ]]; then
@@ -27,7 +34,10 @@ fi
 
 mkdir -p "$OUT_ROOT"
 SUMMARY="$OUT_ROOT/summary.log"
-echo "modular soft_kitti start $(date -Is)" | tee -a "$SUMMARY"
+echo "modular soft_kitti motion=$MOTION out=$OUT_ROOT start $(date -Is)" | tee -a "$SUMMARY"
+if [[ "$MOTION" == "soft2" ]]; then
+  echo "soft2 knobs: SOFT2_BA_WINDOW=${SOFT2_BA_WINDOW:-} SOFT2_MHPC=${SOFT2_MHPC:-}" | tee -a "$SUMMARY"
+fi
 
 for s in "${SEQS[@]}"; do
   SEQ_DIR="$DATA/sequences/$s"
@@ -54,4 +64,4 @@ for s in "${SEQS[@]}"; do
   fi
 done
 
-echo "modular soft_kitti end $(date -Is)" | tee -a "$SUMMARY"
+echo "modular soft_kitti motion=$MOTION end $(date -Is)" | tee -a "$SUMMARY"
