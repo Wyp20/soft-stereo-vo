@@ -110,30 +110,37 @@ cv::Mat EstimateDeltaSoft(const std::vector<matching::QuadMatch>& matches, const
   std::vector<cv::Point2f> pts_l0, pts_r0, pts_l1, pts_r1;
   CollectPoints(matches, pts_l0, pts_r0, pts_l1, pts_r1);
 
+  // Soft ECMR: R from left-camera 2D–2D (essential / 5-point); t from stereo 3D–2D PnP.
+  // Keep Essential R — do not overwrite with PnP rotation (community Soft-VO bug / prior modular path).
+  cv::Mat R, t_unit, mask;
+  if (!EssentialRt(pts_l1, pts_l0, calib, R, t_unit, mask)) return T;
+
   cv::Mat pts4d;
   cv::triangulatePoints(calib.P_left, calib.P_right, pts_l0, pts_r0, pts4d);
-  auto pts3d_d = Dehomogenize(pts4d);
-  std::vector<cv::Point3f> pts3d;
-  pts3d.reserve(pts3d_d.size());
-  int usable = 0;
-  for (const auto& p : pts3d_d) {
-    pts3d.emplace_back(static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z));
-    if (ValidDepth(p)) ++usable;
-  }
-  if (usable < 8) return T;
+  const auto pts3d_d = Dehomogenize(pts4d);
 
-  cv::Mat R, t_unit, mask;
-  EssentialRt(pts_l1, pts_l0, calib, R, t_unit, mask);
+  std::vector<cv::Point3f> pts3d;
+  std::vector<cv::Point2f> pts2d;
+  pts3d.reserve(pts3d_d.size());
+  pts2d.reserve(pts3d_d.size());
+  for (size_t i = 0; i < pts3d_d.size(); ++i) {
+    if (!ValidDepth(pts3d_d[i])) continue;
+    if (!mask.empty() && mask.at<uchar>(static_cast<int>(i)) == 0) continue;
+    pts3d.emplace_back(static_cast<float>(pts3d_d[i].x), static_cast<float>(pts3d_d[i].y),
+                       static_cast<float>(pts3d_d[i].z));
+    pts2d.push_back(pts_l1[i]);
+  }
+  if (pts3d.size() < 8) return T;
 
   cv::Mat K = KFromP(calib.P_left);
   cv::Mat dist = cv::Mat::zeros(4, 1, CV_64F);
   cv::Mat rvec, tvec, inliers;
+  // Seed PnP with Essential pose so translation solves near the 2D–2D motion; keep R from Essential.
   cv::Rodrigues(R, rvec);
   tvec = cv::Mat::zeros(3, 1, CV_64F);
-  const bool ok = cv::solvePnPRansac(pts3d, pts_l1, K, dist, rvec, tvec, true, 200, 2.0, 0.95,
+  const bool ok = cv::solvePnPRansac(pts3d, pts2d, K, dist, rvec, tvec, true, 200, 2.0, 0.95,
                                      inliers, cv::SOLVEPNP_ITERATIVE);
   if (!ok) return T;
-  cv::Rodrigues(rvec, R);
   cv::Mat t = -tvec;
   if (!ScaleGate(cv::norm(t))) return T;
   return MakeT(R, t);

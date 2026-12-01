@@ -12,14 +12,14 @@ struct StereoCalib {
 };
 
 enum class MotionMode {
-  kSoft = 0,   ///< Essential init + stereo PnP (SOFT-like 3D–2D translation).
+  kSoft = 0,   ///< Soft ECMR: Essential R (2D–2D) + stereo PnP translation (3D–2D).
   kSoft2 = 1,  ///< Soft2-ish: epipolar LM + joint (s,R_right); optional temporal BA in driver.
 };
 
 MotionMode ParseMotionMode(const std::string& name);
 const char* MotionModeName(MotionMode mode);
 
-/// SOFT-like: 5-pt / essential rotation seed + stereo-triangulated PnP.
+/// Soft ECMR-like: keep Essential rotation; PnP supplies translation only (valid-depth + E inliers).
 cv::Mat EstimateDeltaSoft(const std::vector<matching::QuadMatch>& matches,
                           const StereoCalib& calib);
 
