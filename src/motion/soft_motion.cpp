@@ -98,6 +98,8 @@ cv::Mat MakeT(const cv::Mat& R, const cv::Mat& t) {
   return T;
 }
 
+constexpr double kHintMaxRad = 1.5 * 3.14159265358979 / 180.0;
+
 bool ScaleGate(double scale) { return scale > 0.05 && scale < 10.0; }
 
 /// One 3D–2D observation for the t-only solver: X in frame-0 left camera, obs in frame-1 image
@@ -225,8 +227,21 @@ const char* MotionModeName(MotionMode mode) {
   return mode == MotionMode::kSoft2 ? "soft2" : "soft";
 }
 
+bool EstimateRotationSkip(const std::vector<matching::QuadMatch>& matches,
+                          const StereoCalib& calib, cv::Mat& R2) {
+  std::vector<cv::Point2f> cur, prev;
+  for (const auto& m : matches) {
+    if (!m.left_t0.has_prev) continue;
+    cur.emplace_back(static_cast<float>(m.left_t1.x), static_cast<float>(m.left_t1.y));
+    prev.emplace_back(static_cast<float>(m.left_t0.prev_x), static_cast<float>(m.left_t0.prev_y));
+  }
+  if (cur.size() < 20) return false;
+  cv::Mat t_unit, mask;
+  return EssentialRt(cur, prev, calib, R2, t_unit, mask, 2000.0);
+}
+
 cv::Mat EstimateDeltaSoft(const std::vector<matching::QuadMatch>& matches, const StereoCalib& calib,
-                          bool gn_t_only) {
+                          bool gn_t_only, const cv::Mat& R_hint, double hint_w) {
   cv::Mat T = cv::Mat::eye(4, 4, CV_64F);
   if (matches.size() < 8 || calib.P_left.empty() || calib.P_right.empty()) return T;
 
@@ -238,6 +253,16 @@ cv::Mat EstimateDeltaSoft(const std::vector<matching::QuadMatch>& matches, const
   static const double far_cut = std::getenv("SOFT_FAR_CUT") ? std::atof(std::getenv("SOFT_FAR_CUT")) : 2000.0;
   cv::Mat R, t_unit, mask;
   if (!EssentialRt(pts_l1, pts_l0, calib, R, t_unit, mask, gn_t_only ? far_cut : -1.0)) return T;
+  if (gn_t_only && !R_hint.empty() && hint_w > 0) {
+    // Soft ECMR §IV-A: Slerp the frame rotation toward the one implied by the t-2 estimate.
+    cv::Mat dR = R.t() * R_hint, rv;
+    cv::Rodrigues(dR, rv);
+    if (cv::norm(rv) < kHintMaxRad) {
+      cv::Mat part = rv * hint_w, Rp;
+      cv::Rodrigues(part, Rp);
+      R = R * Rp;
+    }
+  }
 
   cv::Mat pts4d;
   cv::triangulatePoints(calib.P_left, calib.P_right, pts_l0, pts_r0, pts4d);

@@ -133,6 +133,7 @@ int main(int argc, char** argv) {
   const int par_cv_max = EnvInt("SOFT_PAR_CV_MAX", 40);
   const double par_gate = EnvInt("SOFT_PAR_GATE_CM", 50) / 100.0;
   const int par_gate_run = EnvInt("SOFT_PAR_GATE_RUN", 3);
+  const double par_slerp_w = EnvInt("SOFT_PAR_SLERP_W10", 5) / 10.0;
   const double par_rot_gate_deg = EnvInt("SOFT_PAR_ROTGATE_DEG10", 30) / 10.0;
 
   auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
@@ -173,7 +174,7 @@ int main(int argc, char** argv) {
   cv::Mat prev_delta;
   cv::Mat last_delta;
   double last_step = 0.0;
-  int gate_alt = 0, gate_cv = 0, gate_run = 0;
+  int slerp_try = 0, gate_alt = 0, gate_cv = 0, gate_run = 0;
   bool have_prev = false;
 
   cv::Mat img_l0 = cv::imread(paths.left[0], cv::IMREAD_COLOR);
@@ -233,12 +234,20 @@ int main(int argc, char** argv) {
         return out;
       };
       const auto all_matches = matches;
+      cv::Mat R_hint;
+      if (par_slerp_w > 0 && have_prev && last_step > 1e-6) {
+        cv::Mat R2;
+        if (soft::motion::EstimateRotationSkip(all_matches, calib, R2)) {
+          R_hint = last_delta(cv::Rect(0, 0, 3, 3)).t() * R2;
+          ++slerp_try;
+        }
+      }
       matches = select(matches, 1);
-      delta = soft::motion::EstimateDeltaSoft(matches, calib, par_gn);
+      delta = soft::motion::EstimateDeltaSoft(matches, calib, par_gn, R_hint, par_slerp_w);
       if (cv::norm(delta(cv::Rect(3, 0, 1, 3))) <= 1e-6 && par_nobucket_fb) {
         auto alt = all_matches;
         if (par_subpix) soft::matching::RefineFixedDescriptorSubpixel(alt, img_l1);
-        cv::Mat da = soft::motion::EstimateDeltaSoft(alt, calib, par_gn);
+        cv::Mat da = soft::motion::EstimateDeltaSoft(alt, calib, par_gn, R_hint, par_slerp_w);
         if (cv::norm(da(cv::Rect(3, 0, 1, 3))) > 1e-6) {
           delta = da;
           matches = std::move(alt);
@@ -252,7 +261,7 @@ int main(int argc, char** argv) {
             delta, calib.P_left, calib.P_right);
         m2 = select(m2, par_bucket2);
         if (m2.size() >= 8) {
-          cv::Mat d2 = soft::motion::EstimateDeltaSoft(m2, calib, par_gn);
+          cv::Mat d2 = soft::motion::EstimateDeltaSoft(m2, calib, par_gn, R_hint, par_slerp_w);
           if (cv::norm(d2(cv::Rect(3, 0, 1, 3))) > 1e-6) {
             delta = d2;
             matches = std::move(m2);
@@ -362,7 +371,7 @@ int main(int argc, char** argv) {
   if (use_fixed_desc) std::cout << " fixed_desc=1";
   if (parity) {
     std::cout << " parity=1 bucket=" << par_bucket << " twopass=" << par_twopass
-              << " (ok=" << twopass_ok << ") nobucket_ok=" << nobucket_ok << " cv_used=" << cv_used << " gate_alt=" << gate_alt << " gate_cv=" << gate_cv << " subpix=" << par_subpix << " gn=" << par_gn;
+              << " (ok=" << twopass_ok << ") nobucket_ok=" << nobucket_ok << " cv_used=" << cv_used << " slerp=" << slerp_try << " gate_alt=" << gate_alt << " gate_cv=" << gate_cv << " subpix=" << par_subpix << " gn=" << par_gn;
   }
   if (use_ba) std::cout << " ba_runs=" << ba_runs;
   std::cout << "\n";

@@ -21,6 +21,10 @@ struct SoftPoint {
   int age{0};
   FeatureClass cls{FeatureClass::kBlobMax};
   Eigen::Matrix<double, 24, 1> pattern{Eigen::Matrix<double, 24, 1>::Zero()};
+  // Position one frame earlier on a propagated fixed-descriptor track (Soft only).
+  double prev_x{0};
+  double prev_y{0};
+  bool has_prev{false};
 };
 
 using SoftPointSet = std::vector<SoftPoint>;

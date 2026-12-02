@@ -85,6 +85,9 @@ void PropagateFixedDescriptorTracks(const std::vector<QuadMatch>& matches,
     left.pattern = m.left_t0.pattern;
     left.age = m.left_t0.age + 1;
     left.cls = m.left_t0.cls;
+    left.prev_x = m.left_t0.x;
+    left.prev_y = m.left_t0.y;
+    left.has_prev = true;
     InjectTracked(bank_left_t1, std::move(left), replace_radius_px);
 
     if (!track_right) continue;
