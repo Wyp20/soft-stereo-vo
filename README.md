@@ -40,7 +40,7 @@
 
 | 来源 | t_err % | R_err deg/m | 备注 |
 | --- | ---: | ---: | --- |
-| **Soft ECMR 组合 parity**（半径200 / NCC≈25×25 / 分桶+age / 两遍 / subpixel / GN t-only + 回退与合理性门限 + recoverPose 远点阈值；`SOFT_ECMR_PARITY=1`，Soft 默认） | **1.84** | **0.0074** | 姿态：`runs/b4_rotgate/{00..10}.txt`（最差 07/04/08/09 约 1.7–2.3%） |
+| **Soft ECMR 组合 parity**（半径200 / NCC≈25×25 / 分桶+age / 两遍 / subpixel / GN t-only + 回退与合理性门限 + recoverPose 远点阈值 + t-2 Slerp + NMS box 8；`SOFT_ECMR_PARITY=1`，Soft 默认） | **1.47** | **0.0055** | 姿态：`runs/r3_final/{00..10}.txt`（01 为 2.5%，其余 1.0–1.9%） |
 | Soft ECMR Essential-R + fixed left descriptor（`SOFT_ECMR_PARITY=0`，原 main） | 7.45 | 0.025 | 姿态：`runs/soft_fdesc_batch/{00..10}/poses.txt`（相对 Essential-R-only **7.89 / 0.026**） |
 | Soft ECMR Essential-R（无固定描述子跟踪） | 7.89 | 0.026 | 姿态：`runs/soft_rt/{00..10}/poses.txt` |
 | Soft2-ish modular（`--motion soft2`，BA=3，MHPC=1） | 10.73 | 0.035 | 姿态：`runs/soft2/{00..10}/poses.txt` |

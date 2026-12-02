@@ -130,7 +130,7 @@ bool ResidualT(const TObs& o, const cv::Mat& R, const cv::Mat& t, const cv::Mat&
 }
 
 bool RefineTranslationGN(const std::vector<TObs>& obs, const cv::Mat& R, const cv::Mat& K,
-                         cv::Mat& t, int max_iters) {
+                         cv::Mat& t, int max_iters, double huber = 0.0) {
   if (obs.size() < 2) return false;
   for (int it = 0; it < max_iters; ++it) {
     cv::Matx33d H = cv::Matx33d::zeros();
@@ -139,9 +139,14 @@ bool RefineTranslationGN(const std::vector<TObs>& obs, const cv::Mat& R, const c
     for (const TObs& o : obs) {
       double r[2], J[6];
       if (!ResidualT(o, R, t, K, r, J)) continue;
+      double w = 1.0;
+      if (huber > 0) {
+        const double rn = std::sqrt(r[0] * r[0] + r[1] * r[1]);
+        if (rn > huber) w = huber / rn;
+      }
       for (int a = 0; a < 3; ++a) {
-        g[a] += J[a] * r[0] + J[3 + a] * r[1];
-        for (int b = 0; b < 3; ++b) H(a, b) += J[a] * J[b] + J[3 + a] * J[3 + b];
+        g[a] += w * (J[a] * r[0] + J[3 + a] * r[1]);
+        for (int b = 0; b < 3; ++b) H(a, b) += w * (J[a] * J[b] + J[3 + a] * J[3 + b]);
       }
       ++used;
     }
@@ -185,6 +190,8 @@ bool EstimateTranslationGN(const std::vector<std::array<TObs, 2>>& feats, const 
     all.push_back(f[0]);
     all.push_back(f[1]);
   }
+  static const double huber_px = std::getenv("SOFT_GN_HUBER10") ? std::atof(std::getenv("SOFT_GN_HUBER10")) / 10.0 : 0.0;
+  static const double gn_thresh = std::getenv("SOFT_GN_THR10") ? std::atof(std::getenv("SOFT_GN_THR10")) / 10.0 : 2.5;
   cv::RNG rng(20261202);
   const int iters = 150;
   cv::Mat best_t = t_seed.clone();
@@ -197,7 +204,7 @@ bool EstimateTranslationGN(const std::vector<std::array<TObs, 2>>& feats, const 
                           feats[static_cast<size_t>(i1)][0], feats[static_cast<size_t>(i1)][1]};
     cv::Mat t = t_seed.clone();
     if (!RefineTranslationGN(sub, R, K, t, 6)) continue;
-    const int inl = CountInliers(all, R, t, K, 2.5, mask);
+    const int inl = CountInliers(all, R, t, K, gn_thresh, mask);
     if (inl > best_inl) {
       best_inl = inl;
       best_t = t.clone();
@@ -209,7 +216,7 @@ bool EstimateTranslationGN(const std::vector<std::array<TObs, 2>>& feats, const 
   for (size_t i = 0; i < all.size(); ++i)
     if (best_mask[i]) inl_obs.push_back(all[i]);
   cv::Mat t = best_t.clone();
-  if (!RefineTranslationGN(inl_obs, R, K, t, 10)) return false;
+  if (!RefineTranslationGN(inl_obs, R, K, t, 10, huber_px)) return false;
   t_out = t;
   return true;
 }
