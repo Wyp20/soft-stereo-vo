@@ -4,6 +4,7 @@
 #include <opencv2/calib3d.hpp>
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cctype>
 #include <cmath>
 #include <string>
@@ -68,14 +69,22 @@ bool ValidDepth(const cv::Point3d& p) {
 }
 
 bool EssentialRt(const std::vector<cv::Point2f>& pts_l1, const std::vector<cv::Point2f>& pts_l0,
-                 const StereoCalib& calib, cv::Mat& R, cv::Mat& t_unit, cv::Mat& mask) {
+                 const StereoCalib& calib, cv::Mat& R, cv::Mat& t_unit, cv::Mat& mask,
+                 double far_thresh = -1.0) {
   const double fx = calib.P_left.at<double>(0, 0);
   const cv::Point2d pp(calib.P_left.at<double>(0, 2), calib.P_left.at<double>(1, 2));
   cv::Mat E = cv::findEssentialMat(pts_l1, pts_l0, fx, pp, cv::RANSAC, 0.999, 1.0, mask);
   R = cv::Mat::eye(3, 3, CV_64F);
   t_unit = cv::Mat::zeros(3, 1, CV_64F);
   if (E.empty()) return false;
-  cv::recoverPose(E, pts_l1, pts_l0, R, t_unit, fx, pp, mask);
+  if (far_thresh > 0) {
+    // Default recoverPose drops points beyond 50 baselines of the unit translation, which keeps
+    // only the nearest few when the real step is small; use a large cutoff for the Soft path.
+    cv::Mat K = (cv::Mat_<double>(3, 3) << fx, 0, pp.x, 0, fx, pp.y, 0, 0, 1);
+    cv::recoverPose(E, pts_l1, pts_l0, K, R, t_unit, far_thresh, mask);
+  } else {
+    cv::recoverPose(E, pts_l1, pts_l0, R, t_unit, fx, pp, mask);
+  }
   const double n = cv::norm(t_unit);
   if (n < 1e-9) return false;
   t_unit /= n;
@@ -226,8 +235,9 @@ cv::Mat EstimateDeltaSoft(const std::vector<matching::QuadMatch>& matches, const
 
   // Soft ECMR: R from left-camera 2D–2D (essential / 5-point); t from stereo 3D–2D.
   // Keep Essential R — do not overwrite with PnP rotation (community Soft-VO bug / prior modular path).
+  static const double far_cut = std::getenv("SOFT_FAR_CUT") ? std::atof(std::getenv("SOFT_FAR_CUT")) : 2000.0;
   cv::Mat R, t_unit, mask;
-  if (!EssentialRt(pts_l1, pts_l0, calib, R, t_unit, mask)) return T;
+  if (!EssentialRt(pts_l1, pts_l0, calib, R, t_unit, mask, gn_t_only ? far_cut : -1.0)) return T;
 
   cv::Mat pts4d;
   cv::triangulatePoints(calib.P_left, calib.P_right, pts_l0, pts_r0, pts4d);
