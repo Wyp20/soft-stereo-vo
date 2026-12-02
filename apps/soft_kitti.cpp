@@ -128,6 +128,9 @@ int main(int argc, char** argv) {
   const bool par_subpix = parity && EnvInt("SOFT_PAR_SUBPIX", 1) != 0;
   const bool par_gn = parity && EnvInt("SOFT_PAR_GN", 1) != 0;
   const int par_bucket2 = EnvInt("SOFT_PAR_B2", 2);
+  const bool par_nobucket_fb = parity && EnvInt("SOFT_PAR_NOBUCKET_FB", 1) != 0;
+  const bool par_cv_fb = parity && EnvInt("SOFT_PAR_CV_FB", 1) != 0;
+  const int par_cv_max = EnvInt("SOFT_PAR_CV_MAX", 40);
 
   auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
   soft::motion::StereoCalib calib{calib_raw.P_left, calib_raw.P_right};
@@ -163,7 +166,9 @@ int main(int argc, char** argv) {
     match_params.ncc_window = EnvInt("SOFT_PAR_NCC", 12);
     match_params.constrained_radius_px = EnvInt("SOFT_PAR_CRADIUS", 30);
   }
-  int twopass_ok = 0;
+  int twopass_ok = 0, nobucket_ok = 0, cv_used = 0;
+  cv::Mat prev_delta;
+  bool have_prev = false;
 
   cv::Mat img_l0 = cv::imread(paths.left[0], cv::IMREAD_COLOR);
   cv::Mat img_r0 = cv::imread(paths.right[0], cv::IMREAD_COLOR);
@@ -221,8 +226,19 @@ int main(int argc, char** argv) {
         if (par_subpix) soft::matching::RefineFixedDescriptorSubpixel(out, img_l1);
         return out;
       };
+      const auto all_matches = matches;
       matches = select(matches, 1);
       delta = soft::motion::EstimateDeltaSoft(matches, calib, par_gn);
+      if (cv::norm(delta(cv::Rect(3, 0, 1, 3))) <= 1e-6 && par_nobucket_fb) {
+        auto alt = all_matches;
+        if (par_subpix) soft::matching::RefineFixedDescriptorSubpixel(alt, img_l1);
+        cv::Mat da = soft::motion::EstimateDeltaSoft(alt, calib, par_gn);
+        if (cv::norm(da(cv::Rect(3, 0, 1, 3))) > 1e-6) {
+          delta = da;
+          matches = std::move(alt);
+          ++nobucket_ok;
+        }
+      }
       if (par_twopass && cv::norm(delta(cv::Rect(3, 0, 1, 3))) > 1e-6) {
         auto m2 = soft::matching::CircularMatchConstrained(
             bank_l0, bank_r0, bank_r1, bank_l1, match_params, img_l0, img_r0, img_r1, img_l1,
@@ -248,8 +264,15 @@ int main(int argc, char** argv) {
     match_max = std::max(match_max, n_m);
 
     if (!parity) delta = soft::motion::EstimateDelta(matches, calib, motion_mode);
+    if (parity && par_cv_fb && cv::norm(delta(cv::Rect(3, 0, 1, 3))) <= 1e-6 && have_prev &&
+        n_m < static_cast<size_t>(par_cv_max)) {
+      delta = prev_delta.clone();
+      ++cv_used;
+    }
     const double step = cv::norm(delta(cv::Rect(3, 0, 1, 3)));
     if (step > 1e-6) {
+      prev_delta = delta.clone();
+      have_prev = true;
       pose = pose * delta;
       ++motion_frames;
     }
@@ -307,7 +330,7 @@ int main(int argc, char** argv) {
   if (use_fixed_desc) std::cout << " fixed_desc=1";
   if (parity) {
     std::cout << " parity=1 bucket=" << par_bucket << " twopass=" << par_twopass
-              << " (ok=" << twopass_ok << ") subpix=" << par_subpix << " gn=" << par_gn;
+              << " (ok=" << twopass_ok << ") nobucket_ok=" << nobucket_ok << " cv_used=" << cv_used << " subpix=" << par_subpix << " gn=" << par_gn;
   }
   if (use_ba) std::cout << " ba_runs=" << ba_runs;
   std::cout << "\n";
