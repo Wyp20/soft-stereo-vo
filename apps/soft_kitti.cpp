@@ -133,6 +133,7 @@ int main(int argc, char** argv) {
   const int par_cv_max = EnvInt("SOFT_PAR_CV_MAX", 40);
   const double par_gate = EnvInt("SOFT_PAR_GATE_CM", 50) / 100.0;
   const int par_gate_run = EnvInt("SOFT_PAR_GATE_RUN", 3);
+  const double par_rot_gate_deg = EnvInt("SOFT_PAR_ROTGATE_DEG10", 30) / 10.0;
 
   auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
   soft::motion::StereoCalib calib{calib_raw.P_left, calib_raw.P_right};
@@ -277,7 +278,11 @@ int main(int argc, char** argv) {
     }
     if (parity && par_gate > 0 && have_prev) {
       auto plausible = [&](const cv::Mat& d) {
-        return std::abs(cv::norm(d(cv::Rect(3, 0, 1, 3))) - last_step) <= par_gate;
+        if (std::abs(cv::norm(d(cv::Rect(3, 0, 1, 3))) - last_step) > par_gate) return false;
+        if (par_rot_gate_deg <= 0) return true;
+        const cv::Mat dR = last_delta(cv::Rect(0, 0, 3, 3)).t() * d(cv::Rect(0, 0, 3, 3));
+        const double c = std::min(1.0, std::max(-1.0, (cv::trace(dR)[0] - 1.0) * 0.5));
+        return std::acos(c) * 180.0 / CV_PI <= par_rot_gate_deg;
       };
       if (!plausible(delta)) {
         if (!delta1.empty() && cv::norm(delta1(cv::Rect(3, 0, 1, 3))) > 1e-6 && plausible(delta1)) {
