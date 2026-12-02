@@ -131,6 +131,8 @@ int main(int argc, char** argv) {
   const bool par_nobucket_fb = parity && EnvInt("SOFT_PAR_NOBUCKET_FB", 1) != 0;
   const bool par_cv_fb = parity && EnvInt("SOFT_PAR_CV_FB", 1) != 0;
   const int par_cv_max = EnvInt("SOFT_PAR_CV_MAX", 40);
+  const double par_gate = EnvInt("SOFT_PAR_GATE_CM", 50) / 100.0;
+  const int par_gate_run = EnvInt("SOFT_PAR_GATE_RUN", 3);
 
   auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
   soft::motion::StereoCalib calib{calib_raw.P_left, calib_raw.P_right};
@@ -168,6 +170,9 @@ int main(int argc, char** argv) {
   }
   int twopass_ok = 0, nobucket_ok = 0, cv_used = 0;
   cv::Mat prev_delta;
+  cv::Mat last_delta;
+  double last_step = 0.0;
+  int gate_alt = 0, gate_cv = 0, gate_run = 0;
   bool have_prev = false;
 
   cv::Mat img_l0 = cv::imread(paths.left[0], cv::IMREAD_COLOR);
@@ -215,7 +220,7 @@ int main(int argc, char** argv) {
                                                  img_l0, img_r0, img_r1, img_l1);
     if (use_mhpc) soft::matching::FilterGroundMatchesMhpc(matches, img_l0, img_r0);
 
-    cv::Mat delta;
+    cv::Mat delta, delta1;
     if (parity) {
       const int w = img_l0.cols, h = img_l0.rows;
       auto select = [&](const std::vector<soft::matching::QuadMatch>& in, int per_bucket) {
@@ -239,6 +244,7 @@ int main(int argc, char** argv) {
           ++nobucket_ok;
         }
       }
+      delta1 = delta.clone();
       if (par_twopass && cv::norm(delta(cv::Rect(3, 0, 1, 3))) > 1e-6) {
         auto m2 = soft::matching::CircularMatchConstrained(
             bank_l0, bank_r0, bank_r1, bank_l1, match_params, img_l0, img_r0, img_r1, img_l1,
@@ -269,7 +275,28 @@ int main(int argc, char** argv) {
       delta = prev_delta.clone();
       ++cv_used;
     }
+    if (parity && par_gate > 0 && have_prev) {
+      auto plausible = [&](const cv::Mat& d) {
+        return std::abs(cv::norm(d(cv::Rect(3, 0, 1, 3))) - last_step) <= par_gate;
+      };
+      if (!plausible(delta)) {
+        if (!delta1.empty() && cv::norm(delta1(cv::Rect(3, 0, 1, 3))) > 1e-6 && plausible(delta1)) {
+          delta = delta1;
+          ++gate_alt;
+        } else if (gate_run < par_gate_run) {
+          delta = last_delta.clone();
+          ++gate_run;
+          ++gate_cv;
+        } else {
+          gate_run = 0;
+        }
+      } else {
+        gate_run = 0;
+      }
+    }
     const double step = cv::norm(delta(cv::Rect(3, 0, 1, 3)));
+    last_delta = delta.clone();
+    last_step = step;
     if (step > 1e-6) {
       prev_delta = delta.clone();
       have_prev = true;
@@ -330,7 +357,7 @@ int main(int argc, char** argv) {
   if (use_fixed_desc) std::cout << " fixed_desc=1";
   if (parity) {
     std::cout << " parity=1 bucket=" << par_bucket << " twopass=" << par_twopass
-              << " (ok=" << twopass_ok << ") nobucket_ok=" << nobucket_ok << " cv_used=" << cv_used << " subpix=" << par_subpix << " gn=" << par_gn;
+              << " (ok=" << twopass_ok << ") nobucket_ok=" << nobucket_ok << " cv_used=" << cv_used << " gate_alt=" << gate_alt << " gate_cv=" << gate_cv << " subpix=" << par_subpix << " gn=" << par_gn;
   }
   if (use_ba) std::cout << " ba_runs=" << ba_runs;
   std::cout << "\n";
