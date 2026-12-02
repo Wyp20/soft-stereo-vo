@@ -164,6 +164,8 @@ int main(int argc, char** argv) {
   }
 
   soft::features::DetectorParams det_params;
+  if (parity) det_params.nms_range = 8;
+  det_params.nms_range = EnvInt("SOFT_NMS", det_params.nms_range);
   soft::matching::MatchParams match_params;
   if (parity) {
     match_params.radius_px = EnvInt("SOFT_PAR_RADIUS", 200);
