@@ -32,4 +32,8 @@ void PreferOlderTracks(SoftPointBank& bank);
 void RefineFixedDescriptorSubpixel(std::vector<QuadMatch>& matches, const cv::Mat& img_left_t1,
                                    int search_radius_px = 1);
 
+/// Same refinement for right_t0 / right_t1 against the fixed left_t0 pattern in the right images.
+void RefineRightSubpixel(std::vector<QuadMatch>& matches, const cv::Mat& img_right_t0,
+                         const cv::Mat& img_right_t1, int search_radius_px = 1);
+
 }  // namespace soft::matching

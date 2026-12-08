@@ -235,12 +235,16 @@ const char* MotionModeName(MotionMode mode) {
 }
 
 bool EstimateRotationSkip(const std::vector<matching::QuadMatch>& matches,
-                          const StereoCalib& calib, cv::Mat& R2) {
+                          const StereoCalib& calib, cv::Mat& R2, int skip) {
   std::vector<cv::Point2f> cur, prev;
   for (const auto& m : matches) {
-    if (!m.left_t0.has_prev) continue;
+    const bool ok = skip == 2 ? m.left_t0.has_prev : m.left_t0.has_prev2;
+    if (!ok) continue;
     cur.emplace_back(static_cast<float>(m.left_t1.x), static_cast<float>(m.left_t1.y));
-    prev.emplace_back(static_cast<float>(m.left_t0.prev_x), static_cast<float>(m.left_t0.prev_y));
+    if (skip == 2)
+      prev.emplace_back(static_cast<float>(m.left_t0.prev_x), static_cast<float>(m.left_t0.prev_y));
+    else
+      prev.emplace_back(static_cast<float>(m.left_t0.prev2_x), static_cast<float>(m.left_t0.prev2_y));
   }
   if (cur.size() < 20) return false;
   cv::Mat t_unit, mask;

@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <deque>
 #include <iostream>
+#include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <string>
@@ -126,6 +127,7 @@ int main(int argc, char** argv) {
   const bool par_bucket = parity && EnvInt("SOFT_PAR_BUCKET", 1) != 0;
   const bool par_twopass = parity && EnvInt("SOFT_PAR_TWOPASS", 1) != 0;
   const bool par_subpix = parity && EnvInt("SOFT_PAR_SUBPIX", 1) != 0;
+  const bool par_subpix_r = parity && EnvInt("SOFT_PAR_SUBPIX_R", 0) != 0;
   const bool par_gn = parity && EnvInt("SOFT_PAR_GN", 1) != 0;
   const int par_bucket2 = EnvInt("SOFT_PAR_B2", 2);
   const bool par_nobucket_fb = parity && EnvInt("SOFT_PAR_NOBUCKET_FB", 1) != 0;
@@ -133,6 +135,7 @@ int main(int argc, char** argv) {
   const int par_cv_max = EnvInt("SOFT_PAR_CV_MAX", 40);
   const double par_gate = EnvInt("SOFT_PAR_GATE_CM", 50) / 100.0;
   const int par_gate_run = EnvInt("SOFT_PAR_GATE_RUN", 3);
+  const bool par_skip3 = parity && EnvInt("SOFT_PAR_SKIP3", 1) != 0;
   const double par_slerp_w = EnvInt("SOFT_PAR_SLERP_W10", 5) / 10.0;
   const double par_rot_gate_deg = EnvInt("SOFT_PAR_ROTGATE_DEG10", 30) / 10.0;
 
@@ -174,7 +177,8 @@ int main(int argc, char** argv) {
   }
   int twopass_ok = 0, nobucket_ok = 0, cv_used = 0;
   cv::Mat prev_delta;
-  cv::Mat last_delta;
+  cv::Mat last_delta, last_delta2;
+  int skip3_used = 0;
   double last_step = 0.0;
   int slerp_try = 0, gate_alt = 0, gate_cv = 0, gate_run = 0;
   bool have_prev = false;
@@ -233,15 +237,32 @@ int main(int argc, char** argv) {
                              in, w, h, soft::matching::BucketParams{50, per_bucket, 10})
                        : in;
         if (par_subpix) soft::matching::RefineFixedDescriptorSubpixel(out, img_l1);
+        if (par_subpix_r) soft::matching::RefineRightSubpixel(out, img_r0, img_r1);
         return out;
       };
       const auto all_matches = matches;
       cv::Mat R_hint;
       if (par_slerp_w > 0 && have_prev && last_step > 1e-6) {
-        cv::Mat R2;
-        if (soft::motion::EstimateRotationSkip(all_matches, calib, R2)) {
-          R_hint = last_delta(cv::Rect(0, 0, 3, 3)).t() * R2;
+        cv::Mat R2, R3;
+        const cv::Mat Ra = last_delta(cv::Rect(0, 0, 3, 3));
+        if (soft::motion::EstimateRotationSkip(all_matches, calib, R2, 2)) {
+          R_hint = Ra.t() * R2;
           ++slerp_try;
+        }
+        if (par_skip3 && !last_delta2.empty() && soft::motion::EstimateRotationSkip(all_matches, calib, R3, 3)) {
+          const cv::Mat h3 = Ra.t() * last_delta2(cv::Rect(0, 0, 3, 3)).t() * R3;
+          if (R_hint.empty()) {
+            R_hint = h3;
+          } else {
+            cv::Mat d = R_hint.t() * h3, rv, part, Rp;
+            cv::Rodrigues(d, rv);
+            if (cv::norm(rv) < 0.026) {
+              part = rv * 0.5;
+              cv::Rodrigues(part, Rp);
+              R_hint = R_hint * Rp;
+              ++skip3_used;
+            }
+          }
         }
       }
       matches = select(matches, 1);
@@ -311,6 +332,7 @@ int main(int argc, char** argv) {
       }
     }
     const double step = cv::norm(delta(cv::Rect(3, 0, 1, 3)));
+    if (!last_delta.empty()) last_delta2 = last_delta.clone();
     last_delta = delta.clone();
     last_step = step;
     if (step > 1e-6) {
@@ -373,7 +395,7 @@ int main(int argc, char** argv) {
   if (use_fixed_desc) std::cout << " fixed_desc=1";
   if (parity) {
     std::cout << " parity=1 bucket=" << par_bucket << " twopass=" << par_twopass
-              << " (ok=" << twopass_ok << ") nobucket_ok=" << nobucket_ok << " cv_used=" << cv_used << " slerp=" << slerp_try << " gate_alt=" << gate_alt << " gate_cv=" << gate_cv << " subpix=" << par_subpix << " gn=" << par_gn;
+              << " (ok=" << twopass_ok << ") nobucket_ok=" << nobucket_ok << " cv_used=" << cv_used << " slerp=" << slerp_try << " skip3=" << skip3_used << " gate_alt=" << gate_alt << " gate_cv=" << gate_cv << " subpix=" << par_subpix << " gn=" << par_gn;
   }
   if (use_ba) std::cout << " ba_runs=" << ba_runs;
   std::cout << "\n";
