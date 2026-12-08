@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | Blob/角点检测 + 固定描述子 | SOFT (ECMR) | **近似** | `soft::features::Detect` + Soft 路径 `PropagateFixedDescriptorTracks`（左目固定初值描述子，限外观漂移；`SOFT_FIXED_DESC=0` 可关） |
 | 环形立体+时序匹配 + NCC | SOFT | **近似** | `CircularMatch`；分桶搜索 + NCC |
-| Essential R + 立体尺度 / PnP t | SOFT | **对齐（近似实现）** | 默认 `--motion soft`：保留 Essential R，PnP 只供 t（有效深度 + E 内点） |
+| Essential R + 立体尺度 / PnP t | SOFT | **对齐（近似实现）** | 默认 `--motion soft`：保留 Essential R（t-2 Slerp），t 由左右目重投影 GN t-only 求得（R 冻结；特征过少时回退 PnP）；`SOFT_ECMR_PARITY=0` 恢复旧路径 |
 | 点到极线对称度量 + 全内点迭代 E | Soft2 (TRO) | **近似** | `RefineEssentialEpipolarLM` |
 | 纯 2D–2D R + t 方向 | Soft2 | **对齐** | Soft2 路径保留 essential R |
 | 联合尺度 + 在线右目外参 | Soft2 | **部分** | `RefineScaleAndRightExtrinsic`；尺度仍用 3D 种子 |
@@ -48,6 +48,8 @@
 | 社区 SOFT-VO（修补） | 78.46 | 0.557 | 流水线基线 |
 | 榜单 Soft2（TRO + kittical） | ≈0.53 | ≈0.0009 | 作者流水线 |
 | 榜单 SOFT（ECMR 线） | ≈0.88 | ≈0.0022 | 作者流水线 |
+
+**Soft 默认路径（Round 3 落地）：00–10 AVG 1.47% / 0.0055 deg/m**（此前 main 为 7.45% / 0.025；榜单 SOFT ≈0.88% / 0.0022）。逐序列 t%：00 1.23，01 2.53，02 1.29，03 1.13，04 1.87，05 1.07，06 1.32，07 1.47，08 1.50，09 1.69，10 1.04。提升来自：两遍匹配 + 分桶（age 偏好）、GN t-only（R 冻结）、recoverPose 远点阈值（低速帧）、步长/旋转合理性门限与回退、t-2 Slerp 旋转、更密的 NMS（box 8，仅 parity 路径）。已知缺口：未用 kittical（部分序列有 +0.5–1.7% 尺度偏差）、01 高速公路特征少、旋转噪声。Soft2 路径未改动（位姿逐字节一致）。复现：`scripts/eval_parity.sh runs/<out>`。
 
 Soft Essential-R 相对 prior Soft：AVG **65.86% → 7.89%**（seq04 **4.03% → 2.34%**）。完整表见 Project store `soft-essential-r-results.md`。
 
