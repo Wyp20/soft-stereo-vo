@@ -27,4 +27,9 @@ void PropagateFixedDescriptorTracks(const std::vector<QuadMatch>& matches,
 /// candidates before age-0 detections (lightweight age-aware selection).
 void PreferOlderTracks(SoftPointBank& bank);
 
+/// Soft ECMR §III-C: refine left_t1 to subpixel vs the fixed left_t0 pattern
+/// (Sobel-domain 24-sample L1, ±search + parabolic fit). Soft path only.
+void RefineFixedDescriptorSubpixel(std::vector<QuadMatch>& matches, const cv::Mat& img_left_t1,
+                                   int search_radius_px = 1);
+
 }  // namespace soft::matching

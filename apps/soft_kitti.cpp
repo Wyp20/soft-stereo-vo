@@ -1,6 +1,7 @@
 #include "soft/calib/kitti_calib.hpp"
 #include "soft/features/detector.hpp"
 #include "soft/io/kitti_io.hpp"
+#include "soft/matching/bucket_select.hpp"
 #include "soft/matching/circular_match.hpp"
 #include "soft/matching/fixed_descriptor_track.hpp"
 #include "soft/matching/mhpc.hpp"
@@ -26,9 +27,16 @@ static void usage() {
       << "  SOFT_MOTION      soft (default) | soft2\n"
       << "  SOFT_FIXED_DESC  Soft only: fixed left-descriptor tracks (default 1; 0=off)\n"
       << "  SOFT_FIXED_DESC_RIGHT  also fix right tracks (default 0)\n"
+      << "  SOFT_ECMR_PARITY Soft only: combined ECMR stack (default 1; 0=legacy). Ablation:\n"
+      << "    SOFT_PAR_{BUCKET,TWOPASS,SUBPIX,GN}=0|1  SOFT_PAR_RADIUS/NCC/CRADIUS/B2=int\n"
       << "  SOFT_AGE_PREFER=1  prefer older SoftPoints when matching (default off)\n"
       << "  SOFT2_BA_WINDOW  temporal BA pose count (default 3; 0 disables)\n"
       << "  SOFT2_MHPC=1     enable light ground MHPC filter (soft2)\n";
+}
+
+static int EnvInt(const char* name, int def) {
+  const char* v = std::getenv(name);
+  return v ? std::atoi(v) : def;
 }
 
 static bool Quiet() { return std::getenv("SOFT_QUIET") != nullptr; }
@@ -111,6 +119,23 @@ int main(int argc, char** argv) {
   bool fixed_desc_right = false;
   if (const char* env = std::getenv("SOFT_FIXED_DESC_RIGHT")) fixed_desc_right = (std::string(env) != "0");
 
+  // Soft ECMR source-parity stack (Soft path only): radius/NCC, bucket+age, two-pass,
+  // subpixel refine on fixed-descriptor tracks, t-only GN. Sub-knobs exist for ablation.
+  const bool parity = (motion_mode == soft::motion::MotionMode::kSoft) && use_fixed_desc &&
+                      EnvInt("SOFT_ECMR_PARITY", 1) != 0;
+  const bool par_bucket = parity && EnvInt("SOFT_PAR_BUCKET", 1) != 0;
+  const bool par_twopass = parity && EnvInt("SOFT_PAR_TWOPASS", 1) != 0;
+  const bool par_subpix = parity && EnvInt("SOFT_PAR_SUBPIX", 1) != 0;
+  const bool par_gn = parity && EnvInt("SOFT_PAR_GN", 1) != 0;
+  const int par_bucket2 = EnvInt("SOFT_PAR_B2", 2);
+  const bool par_nobucket_fb = parity && EnvInt("SOFT_PAR_NOBUCKET_FB", 1) != 0;
+  const bool par_cv_fb = parity && EnvInt("SOFT_PAR_CV_FB", 1) != 0;
+  const int par_cv_max = EnvInt("SOFT_PAR_CV_MAX", 40);
+  const double par_gate = EnvInt("SOFT_PAR_GATE_CM", 50) / 100.0;
+  const int par_gate_run = EnvInt("SOFT_PAR_GATE_RUN", 3);
+  const double par_slerp_w = EnvInt("SOFT_PAR_SLERP_W10", 5) / 10.0;
+  const double par_rot_gate_deg = EnvInt("SOFT_PAR_ROTGATE_DEG10", 30) / 10.0;
+
   auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
   soft::motion::StereoCalib calib{calib_raw.P_left, calib_raw.P_right};
   const cv::Mat K = KFromCalib(calib);
@@ -139,7 +164,20 @@ int main(int argc, char** argv) {
   }
 
   soft::features::DetectorParams det_params;
+  if (parity) det_params.nms_range = 8;
+  det_params.nms_range = EnvInt("SOFT_NMS", det_params.nms_range);
   soft::matching::MatchParams match_params;
+  if (parity) {
+    match_params.radius_px = EnvInt("SOFT_PAR_RADIUS", 200);
+    match_params.ncc_window = EnvInt("SOFT_PAR_NCC", 12);
+    match_params.constrained_radius_px = EnvInt("SOFT_PAR_CRADIUS", 30);
+  }
+  int twopass_ok = 0, nobucket_ok = 0, cv_used = 0;
+  cv::Mat prev_delta;
+  cv::Mat last_delta;
+  double last_step = 0.0;
+  int slerp_try = 0, gate_alt = 0, gate_cv = 0, gate_run = 0;
+  bool have_prev = false;
 
   cv::Mat img_l0 = cv::imread(paths.left[0], cv::IMREAD_COLOR);
   cv::Mat img_r0 = cv::imread(paths.right[0], cv::IMREAD_COLOR);
@@ -185,6 +223,55 @@ int main(int argc, char** argv) {
     auto matches = soft::matching::CircularMatch(bank_l0, bank_r0, bank_r1, bank_l1, match_params,
                                                  img_l0, img_r0, img_r1, img_l1);
     if (use_mhpc) soft::matching::FilterGroundMatchesMhpc(matches, img_l0, img_r0);
+
+    cv::Mat delta, delta1;
+    if (parity) {
+      const int w = img_l0.cols, h = img_l0.rows;
+      auto select = [&](const std::vector<soft::matching::QuadMatch>& in, int per_bucket) {
+        std::vector<soft::matching::QuadMatch> out =
+            par_bucket ? soft::matching::BucketSelectMatches(
+                             in, w, h, soft::matching::BucketParams{50, per_bucket, 10})
+                       : in;
+        if (par_subpix) soft::matching::RefineFixedDescriptorSubpixel(out, img_l1);
+        return out;
+      };
+      const auto all_matches = matches;
+      cv::Mat R_hint;
+      if (par_slerp_w > 0 && have_prev && last_step > 1e-6) {
+        cv::Mat R2;
+        if (soft::motion::EstimateRotationSkip(all_matches, calib, R2)) {
+          R_hint = last_delta(cv::Rect(0, 0, 3, 3)).t() * R2;
+          ++slerp_try;
+        }
+      }
+      matches = select(matches, 1);
+      delta = soft::motion::EstimateDeltaSoft(matches, calib, par_gn, R_hint, par_slerp_w);
+      if (cv::norm(delta(cv::Rect(3, 0, 1, 3))) <= 1e-6 && par_nobucket_fb) {
+        auto alt = all_matches;
+        if (par_subpix) soft::matching::RefineFixedDescriptorSubpixel(alt, img_l1);
+        cv::Mat da = soft::motion::EstimateDeltaSoft(alt, calib, par_gn, R_hint, par_slerp_w);
+        if (cv::norm(da(cv::Rect(3, 0, 1, 3))) > 1e-6) {
+          delta = da;
+          matches = std::move(alt);
+          ++nobucket_ok;
+        }
+      }
+      delta1 = delta.clone();
+      if (par_twopass && cv::norm(delta(cv::Rect(3, 0, 1, 3))) > 1e-6) {
+        auto m2 = soft::matching::CircularMatchConstrained(
+            bank_l0, bank_r0, bank_r1, bank_l1, match_params, img_l0, img_r0, img_r1, img_l1,
+            delta, calib.P_left, calib.P_right);
+        m2 = select(m2, par_bucket2);
+        if (m2.size() >= 8) {
+          cv::Mat d2 = soft::motion::EstimateDeltaSoft(m2, calib, par_gn, R_hint, par_slerp_w);
+          if (cv::norm(d2(cv::Rect(3, 0, 1, 3))) > 1e-6) {
+            delta = d2;
+            matches = std::move(m2);
+            ++twopass_ok;
+          }
+        }
+      }
+    }
     if (use_fixed_desc) {
       soft::matching::PropagateFixedDescriptorTracks(matches, bank_l1, bank_r1,
                                                     /*replace_radius_px=*/3.0, fixed_desc_right);
@@ -194,9 +281,41 @@ int main(int argc, char** argv) {
     match_min = std::min(match_min, n_m);
     match_max = std::max(match_max, n_m);
 
-    cv::Mat delta = soft::motion::EstimateDelta(matches, calib, motion_mode);
+    if (!parity) delta = soft::motion::EstimateDelta(matches, calib, motion_mode);
+    if (parity && par_cv_fb && cv::norm(delta(cv::Rect(3, 0, 1, 3))) <= 1e-6 && have_prev &&
+        n_m < static_cast<size_t>(par_cv_max)) {
+      delta = prev_delta.clone();
+      ++cv_used;
+    }
+    if (parity && par_gate > 0 && have_prev) {
+      auto plausible = [&](const cv::Mat& d) {
+        if (std::abs(cv::norm(d(cv::Rect(3, 0, 1, 3))) - last_step) > par_gate) return false;
+        if (par_rot_gate_deg <= 0) return true;
+        const cv::Mat dR = last_delta(cv::Rect(0, 0, 3, 3)).t() * d(cv::Rect(0, 0, 3, 3));
+        const double c = std::min(1.0, std::max(-1.0, (cv::trace(dR)[0] - 1.0) * 0.5));
+        return std::acos(c) * 180.0 / CV_PI <= par_rot_gate_deg;
+      };
+      if (!plausible(delta)) {
+        if (!delta1.empty() && cv::norm(delta1(cv::Rect(3, 0, 1, 3))) > 1e-6 && plausible(delta1)) {
+          delta = delta1;
+          ++gate_alt;
+        } else if (gate_run < par_gate_run) {
+          delta = last_delta.clone();
+          ++gate_run;
+          ++gate_cv;
+        } else {
+          gate_run = 0;
+        }
+      } else {
+        gate_run = 0;
+      }
+    }
     const double step = cv::norm(delta(cv::Rect(3, 0, 1, 3)));
+    last_delta = delta.clone();
+    last_step = step;
     if (step > 1e-6) {
+      prev_delta = delta.clone();
+      have_prev = true;
       pose = pose * delta;
       ++motion_frames;
     }
@@ -252,6 +371,10 @@ int main(int argc, char** argv) {
             << " max=" << match_max << " motion_frames=" << motion_frames << "/" << max_pairs
             << " motion=" << soft::motion::MotionModeName(motion_mode);
   if (use_fixed_desc) std::cout << " fixed_desc=1";
+  if (parity) {
+    std::cout << " parity=1 bucket=" << par_bucket << " twopass=" << par_twopass
+              << " (ok=" << twopass_ok << ") nobucket_ok=" << nobucket_ok << " cv_used=" << cv_used << " slerp=" << slerp_try << " gate_alt=" << gate_alt << " gate_cv=" << gate_cv << " subpix=" << par_subpix << " gn=" << par_gn;
+  }
   if (use_ba) std::cout << " ba_runs=" << ba_runs;
   std::cout << "\n";
   return 0;
