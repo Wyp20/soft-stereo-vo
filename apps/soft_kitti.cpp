@@ -11,16 +11,18 @@
 #include <algorithm>
 #include <cstdlib>
 #include <deque>
+#include <fstream>
 #include <iostream>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <string>
+#include <unistd.h>
 #include <utility>
 
 static void usage() {
   std::cerr
-      << "Usage: soft_kitti <sequence_dir> [out_poses.txt] [--motion soft|soft2]\n"
+      << "Usage: soft_kitti <sequence_dir> [out_poses.txt] [--motion soft|soft2] [--kittical]\n"
       << "  sequence_dir e.g. /data/kitti/odometry/sequences/04\n"
       << "Env:\n"
       << "  SOFT_MAX_FRAMES  max frame pairs (default: all)\n"
@@ -29,7 +31,10 @@ static void usage() {
       << "  SOFT_FIXED_DESC  Soft only: fixed left-descriptor tracks (default 1; 0=off)\n"
       << "  SOFT_FIXED_DESC_RIGHT  also fix right tracks (default 0)\n"
       << "  SOFT_ECMR_PARITY Soft only: combined ECMR stack (default 1; 0=legacy). Ablation:\n"
-      << "    SOFT_PAR_{BUCKET,TWOPASS,SUBPIX,GN}=0|1  SOFT_PAR_RADIUS/NCC/CRADIUS/B2=int\n"
+      << "    SOFT_PAR_{BUCKET,TWOPASS,SUBPIX,GN,SKIP3,SUBPIX_R}=0|1  SOFT_PAR_RADIUS/NCC/CRADIUS/B2=int\n"
+      << "    SOFT_PAR_BL_PCT  Soft Soft: scale stereo baseline %% (default 99; 100=identity)\n"
+      << "  SOFT_KITTICAL=1  author kittical CAM1/CAM2_P + CAM1→KITTI align (odometry gray drop-in)\n"
+      << "  SOFT_KITTICAL_DIR  dir with lamor_*.yaml (default: <repo>/third_party/kittical)\n"
       << "  SOFT_AGE_PREFER=1  prefer older SoftPoints when matching (default off)\n"
       << "  SOFT2_BA_WINDOW  temporal BA pose count (default 3; 0 disables)\n"
       << "  SOFT2_MHPC=1     enable light ground MHPC filter (soft2)\n";
@@ -57,6 +62,51 @@ static soft::motion::MotionMode ResolveMotionMode(int argc, char** argv) {
   return soft::motion::MotionMode::kSoft;
 }
 
+static std::string SeqIdFromPath(const std::string& seq_dir) {
+  std::string leaf = seq_dir;
+  while (!leaf.empty() && (leaf.back() == '/' || leaf.back() == '\\')) leaf.pop_back();
+  const auto slash = leaf.find_last_of("/\\");
+  if (slash != std::string::npos) leaf = leaf.substr(slash + 1);
+  return leaf;
+}
+
+static bool UseKittical(int argc, char** argv) {
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--kittical" || a == "--kittical=1") return true;
+  }
+  if (const char* env = std::getenv("SOFT_KITTICAL")) {
+    return std::string(env) != "0" && std::string(env) != "";
+  }
+  return false;
+}
+
+static bool DirHasKittical(const std::string& dir) {
+  std::ifstream a(dir + "/lamor_04_12.yaml");
+  std::ifstream b(dir + "/lamor_00_02.yaml");
+  return static_cast<bool>(a) && static_cast<bool>(b);
+}
+
+static std::string ResolveKitticalDir() {
+  if (const char* env = std::getenv("SOFT_KITTICAL_DIR")) return env;
+  const char* candidates[] = {"third_party/kittical", "../third_party/kittical",
+                              "../../third_party/kittical", nullptr};
+  for (int i = 0; candidates[i]; ++i) {
+    if (DirHasKittical(candidates[i])) return candidates[i];
+  }
+  char exe[4096];
+  const ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+  if (n > 0) {
+    exe[n] = '\0';
+    std::string p(exe);
+    const auto slash = p.find_last_of('/');
+    if (slash != std::string::npos) p.resize(slash);
+    const std::string via_bin = p + "/../../third_party/kittical";
+    if (DirHasKittical(via_bin)) return via_bin;
+  }
+  return "third_party/kittical";
+}
+
 static std::string ResolveOutPoses(int argc, char** argv) {
   for (int i = 2; i < argc; ++i) {
     const std::string a = argv[i];
@@ -64,6 +114,7 @@ static std::string ResolveOutPoses(int argc, char** argv) {
       ++i;
       continue;
     }
+    if (a == "--kittical" || a.rfind("--kittical=", 0) == 0) continue;
     if (!a.empty() && a[0] != '-') return a;
   }
   return "poses.txt";
@@ -135,12 +186,31 @@ int main(int argc, char** argv) {
   const int par_cv_max = EnvInt("SOFT_PAR_CV_MAX", 40);
   const double par_gate = EnvInt("SOFT_PAR_GATE_CM", 50) / 100.0;
   const int par_gate_run = EnvInt("SOFT_PAR_GATE_RUN", 3);
+  // Soft ECMR §IV-A: average t-2 Slerp hint with a t-3 Essential hint when they agree.
   const bool par_skip3 = parity && EnvInt("SOFT_PAR_SKIP3", 1) != 0;
   const double par_slerp_w = EnvInt("SOFT_PAR_SLERP_W10", 5) / 10.0;
   const double par_rot_gate_deg = EnvInt("SOFT_PAR_ROTGATE_DEG10", 30) / 10.0;
+  // Soft Soft: scale P1(0,3) only (odometry gray). 100 = identity; Round 4 keeps 99 (AVG 1.36%).
+  const int par_bl_pct = EnvInt("SOFT_PAR_BL_PCT", 99);
 
-  auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
-  soft::motion::StereoCalib calib{calib_raw.P_left, calib_raw.P_right};
+  const bool use_kittical = UseKittical(argc, argv);
+  soft::motion::StereoCalib calib;
+  cv::Mat T_kitti_from_cam1;
+  std::string kittical_note;
+  if (use_kittical) {
+    const std::string seq_id = SeqIdFromPath(seq);
+    const std::string kdir = ResolveKitticalDir();
+    soft::calib::KitticalCalib kc = soft::calib::LoadKitticalForSequence(seq_id, kdir);
+    calib = kc.stereo;
+    T_kitti_from_cam1 = kc.T_kitti_from_cam1.clone();
+    kittical_note = kc.yaml_path;
+  } else {
+    auto calib_raw = soft::calib::LoadKittiCalib(seq + "/calib.txt");
+    calib = soft::motion::StereoCalib{calib_raw.P_left, calib_raw.P_right};
+    if (parity && par_bl_pct != 100 && par_bl_pct > 0) {
+      calib.P_right.at<double>(0, 3) *= static_cast<double>(par_bl_pct) / 100.0;
+    }
+  }
   const cv::Mat K = KFromCalib(calib);
   auto paths = soft::io::ListKittiSequence(seq);
   std::cout << "soft_kitti: " << paths.left.size() << " frames from " << seq
@@ -152,9 +222,12 @@ int main(int argc, char** argv) {
   }
   if (use_ba) std::cout << " ba_window=" << ba_window;
   if (use_mhpc) std::cout << " mhpc=1";
+  if (use_kittical) std::cout << " kittical=1";
+  if (parity && par_bl_pct != 100) std::cout << " bl_pct=" << par_bl_pct;
   std::cout << "\n";
   std::cout << "P0(0,0)=" << calib.P_left.at<double>(0, 0)
             << " P1(0,3)=" << calib.P_right.at<double>(0, 3) << "\n";
+  if (use_kittical) std::cout << "kittical yaml=" << kittical_note << "\n";
 
   if (paths.left.size() < 2) {
     std::cerr << "Need at least 2 stereo frames\n";
@@ -382,6 +455,11 @@ int main(int argc, char** argv) {
   }
 
   while (poses.size() < paths.left.size()) poses.push_back(pose.clone());
+
+  // kittical CAM1 poses → KITTI frame for official eval (upstream README).
+  if (use_kittical && !T_kitti_from_cam1.empty()) {
+    soft::calib::AlignPosesCam1ToKitti(poses, T_kitti_from_cam1);
+  }
 
   soft::io::WriteKittiPoses(out_poses, poses);
 
