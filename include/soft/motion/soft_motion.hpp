@@ -26,10 +26,10 @@ cv::Mat EstimateDeltaSoft(const std::vector<matching::QuadMatch>& matches,
                           const StereoCalib& calib, bool gn_t_only = false,
                           const cv::Mat& R_hint = cv::Mat(), double hint_w = 0.5);
 
-/// Essential rotation between a track's position one frame before t0 and t1 (the t-2 -> t pair
-/// for tracks with has_prev). Used as the Slerp target; returns false with <20 such tracks.
+/// Essential rotation over a skip-frame baseline on fixed-descriptor tracks.
+/// skip=2: t-2→t (has_prev); skip=3: t-3→t (has_prev2). Soft Soft Slerp target; needs ≥20 tracks.
 bool EstimateRotationSkip(const std::vector<matching::QuadMatch>& matches,
-                          const StereoCalib& calib, cv::Mat& R2);
+                          const StereoCalib& calib, cv::Mat& R2, int skip = 2);
 
 /// Soft2-ish frame-to-frame motion (epipolar LM + joint scale/extrinsics). Temporal BA is
 /// applied in soft_kitti when SOFT2_BA_WINDOW>=3. Still not full TRO Soft2 (no MHPC yet).

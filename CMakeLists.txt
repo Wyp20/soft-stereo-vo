@@ -34,7 +34,7 @@ add_library(soft_motion
 target_link_libraries(soft_motion PUBLIC soft_matching ${OpenCV_LIBS})
 
 add_library(soft_calib src/calib/kitti_calib.cpp)
-target_link_libraries(soft_calib PUBLIC soft_common)
+target_link_libraries(soft_calib PUBLIC soft_common ${OpenCV_LIBS})
 
 add_library(soft_io src/io/kitti_io.cpp)
 target_link_libraries(soft_io PUBLIC soft_common ${OpenCV_LIBS})

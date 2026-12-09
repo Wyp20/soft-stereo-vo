@@ -25,6 +25,9 @@ struct SoftPoint {
   double prev_x{0};
   double prev_y{0};
   bool has_prev{false};
+  double prev2_x{0};
+  double prev2_y{0};
+  bool has_prev2{false};
 };
 
 using SoftPointSet = std::vector<SoftPoint>;

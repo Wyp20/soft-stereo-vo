@@ -88,6 +88,9 @@ void PropagateFixedDescriptorTracks(const std::vector<QuadMatch>& matches,
     left.prev_x = m.left_t0.x;
     left.prev_y = m.left_t0.y;
     left.has_prev = true;
+    left.has_prev2 = m.left_t0.has_prev;
+    left.prev2_x = m.left_t0.prev_x;
+    left.prev2_y = m.left_t0.prev_y;
     InjectTracked(bank_left_t1, std::move(left), replace_radius_px);
 
     if (!track_right) continue;
@@ -108,54 +111,76 @@ void PreferOlderTracks(SoftPointBank& bank) {
   }
 }
 
-void RefineFixedDescriptorSubpixel(std::vector<QuadMatch>& matches, const cv::Mat& img_left_t1,
-                                   int search_radius_px /*=1*/) {
-  if (matches.empty() || img_left_t1.empty() || search_radius_px < 0) return;
+namespace {
+
+cv::Mat SobelOf(const cv::Mat& img) {
   cv::Mat bgr;
-  if (img_left_t1.channels() == 1) {
-    cv::cvtColor(img_left_t1, bgr, cv::COLOR_GRAY2BGR);
+  if (img.channels() == 1) {
+    cv::cvtColor(img, bgr, cv::COLOR_GRAY2BGR);
   } else {
-    bgr = img_left_t1;
+    bgr = img;
   }
   cv::Mat sobel;
   cv::Sobel(bgr, sobel, CV_32F, 1, 1, 3);
   cv::cvtColor(sobel, sobel, cv::COLOR_BGR2GRAY);
+  return sobel;
+}
 
-  const int r = search_radius_px;
+/// Integer search +-r around (x,y) for the min pattern L1 to `fixed`, then parabola per axis.
+void RefineOne(const cv::Mat& sobel, const Eigen::Matrix<double, 24, 1>& fixed, int r, double& x,
+               double& y) {
   Eigen::Matrix<double, 24, 1> cand;
-  for (QuadMatch& m : matches) {
-    const Eigen::Matrix<double, 24, 1>& fixed = m.left_t0.pattern;
-    const int cx = static_cast<int>(std::lround(m.left_t1.x));
-    const int cy = static_cast<int>(std::lround(m.left_t1.y));
-    double best = std::numeric_limits<double>::infinity();
-    int best_x = cx, best_y = cy;
-    for (int dy = -r; dy <= r; ++dy) {
-      for (int dx = -r; dx <= r; ++dx) {
-        SamplePattern(cand, sobel, cx + dx, cy + dy);
-        const double cost = PatternL1(cand, fixed);
-        if (cost < best) {
-          best = cost;
-          best_x = cx + dx;
-          best_y = cy + dy;
-        }
+  const int cx = static_cast<int>(std::lround(x));
+  const int cy = static_cast<int>(std::lround(y));
+  double best = std::numeric_limits<double>::infinity();
+  int best_x = cx, best_y = cy;
+  for (int dy = -r; dy <= r; ++dy) {
+    for (int dx = -r; dx <= r; ++dx) {
+      SamplePattern(cand, sobel, cx + dx, cy + dy);
+      const double cost = PatternL1(cand, fixed);
+      if (cost < best) {
+        best = cost;
+        best_x = cx + dx;
+        best_y = cy + dy;
       }
     }
-    SamplePattern(cand, sobel, best_x - 1, best_y);
-    const double cxm = PatternL1(cand, fixed);
-    SamplePattern(cand, sobel, best_x, best_y);
-    const double c00 = PatternL1(cand, fixed);
-    SamplePattern(cand, sobel, best_x + 1, best_y);
-    const double cxp = PatternL1(cand, fixed);
-    SamplePattern(cand, sobel, best_x, best_y - 1);
-    const double cym = PatternL1(cand, fixed);
-    SamplePattern(cand, sobel, best_x, best_y + 1);
-    const double cyp = PatternL1(cand, fixed);
-    double ox = 0.0, oy = 0.0;
-    // Cost is minimised, so fit the parabola on the negated cost.
-    ParabolaPeak(-cxm, -c00, -cxp, ox);
-    ParabolaPeak(-cym, -c00, -cyp, oy);
-    m.left_t1.x = static_cast<double>(best_x) + ox;
-    m.left_t1.y = static_cast<double>(best_y) + oy;
+  }
+  SamplePattern(cand, sobel, best_x - 1, best_y);
+  const double cxm = PatternL1(cand, fixed);
+  SamplePattern(cand, sobel, best_x, best_y);
+  const double c00 = PatternL1(cand, fixed);
+  SamplePattern(cand, sobel, best_x + 1, best_y);
+  const double cxp = PatternL1(cand, fixed);
+  SamplePattern(cand, sobel, best_x, best_y - 1);
+  const double cym = PatternL1(cand, fixed);
+  SamplePattern(cand, sobel, best_x, best_y + 1);
+  const double cyp = PatternL1(cand, fixed);
+  double ox = 0.0, oy = 0.0;
+  // Cost is minimised, so fit the parabola on the negated cost.
+  ParabolaPeak(-cxm, -c00, -cxp, ox);
+  ParabolaPeak(-cym, -c00, -cyp, oy);
+  x = static_cast<double>(best_x) + ox;
+  y = static_cast<double>(best_y) + oy;
+}
+
+}  // namespace
+
+void RefineFixedDescriptorSubpixel(std::vector<QuadMatch>& matches, const cv::Mat& img_left_t1,
+                                   int search_radius_px /*=1*/) {
+  if (matches.empty() || img_left_t1.empty() || search_radius_px < 0) return;
+  const cv::Mat sobel = SobelOf(img_left_t1);
+  for (QuadMatch& m : matches)
+    RefineOne(sobel, m.left_t0.pattern, search_radius_px, m.left_t1.x, m.left_t1.y);
+}
+
+void RefineRightSubpixel(std::vector<QuadMatch>& matches, const cv::Mat& img_right_t0,
+                         const cv::Mat& img_right_t1, int search_radius_px /*=1*/) {
+  if (matches.empty() || search_radius_px < 0) return;
+  const cv::Mat s0 = SobelOf(img_right_t0);
+  const cv::Mat s1 = SobelOf(img_right_t1);
+  for (QuadMatch& m : matches) {
+    RefineOne(s0, m.left_t0.pattern, search_radius_px, m.right_t0.x, m.right_t0.y);
+    RefineOne(s1, m.left_t0.pattern, search_radius_px, m.right_t1.x, m.right_t1.y);
   }
 }
 

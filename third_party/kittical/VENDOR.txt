@@ -1,0 +1,3 @@
+Source: https://bitbucket.org/unizg-fer-lamor/kittical (commit 3041365c19e0).
+Vendored for Soft Soft / Soft2 recalib experiments (SOFT_KITTICAL=1 drop-in on odometry gray;
+paper pipeline re-rectifies from KITTI raw). See upstream README for citation and CAM1↔KITTI eval transform.

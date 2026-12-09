@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | Blob/角点检测 + 固定描述子 | SOFT (ECMR) | **近似** | `soft::features::Detect` + Soft 路径 `PropagateFixedDescriptorTracks`（左目固定初值描述子，限外观漂移；`SOFT_FIXED_DESC=0` 可关） |
 | 环形立体+时序匹配 + NCC | SOFT | **近似** | `CircularMatch`；分桶搜索 + NCC |
-| Essential R + 立体尺度 / PnP t | SOFT | **对齐（近似实现）** | 默认 `--motion soft`：保留 Essential R（t-2 Slerp），t 由左右目重投影 GN t-only 求得（R 冻结；特征过少时回退 PnP）；`SOFT_ECMR_PARITY=0` 恢复旧路径 |
+| Essential R + 立体尺度 / PnP t | SOFT | **对齐（近似实现）** | 默认 `--motion soft`：Essential R + t-2/t-3 Slerp（`SOFT_PAR_SKIP3`）+ GN t-only；`SOFT_PAR_BL_PCT=99` 压尺度偏差；`SOFT_ECMR_PARITY=0` 恢复旧路径 |
 | 点到极线对称度量 + 全内点迭代 E | Soft2 (TRO) | **近似** | `RefineEssentialEpipolarLM` |
 | 纯 2D–2D R + t 方向 | Soft2 | **对齐** | Soft2 路径保留 essential R |
 | 联合尺度 + 在线右目外参 | Soft2 | **部分** | `RefineScaleAndRightExtrinsic`；尺度仍用 3D 种子 |
@@ -30,7 +30,7 @@
 | 无 3D 种子的度量尺度 | Soft2 | **未做** | — |
 | 完整多帧 BA（N>3，全 skip 边） | Soft2 | **未做** | — |
 | 论文 MHPC + 地面平面估计 | Soft2 | **未做** | — |
-| kittical 标定 | Soft2 榜单配套 | **未做** | 仍用序列自带 `calib.txt` |
+| kittical 标定 | Soft2 榜单配套 | **部分** | Soft Soft：`SOFT_PAR_BL_PCT=99`（默认）压尺度偏差；`SOFT_KITTICAL=1` 为 odometry 灰图 drop-in（无 raw 重整流，默认关，会回退） |
 
 **结论：** Soft 路径 ≈ 可跑的 ECMR 风格模块；Soft2 路径是 **Soft2-ish**（关键几何已接上），**远未到** TRO 榜单实现。勿把本仓结果写成 board Soft2。
 
@@ -40,7 +40,7 @@
 
 | 来源 | t_err % | R_err deg/m | 备注 |
 | --- | ---: | ---: | --- |
-| **Soft ECMR 组合 parity**（半径200 / NCC≈25×25 / 分桶+age / 两遍 / subpixel / GN t-only + 回退与合理性门限 + recoverPose 远点阈值 + t-2 Slerp + NMS box 8；`SOFT_ECMR_PARITY=1`，Soft 默认） | **1.47** | **0.0055** | 姿态：`runs/r3_final/{00..10}.txt`（01 为 2.5%，其余 1.0–1.9%） |
+| **Soft ECMR 组合 parity**（半径200 / NCC≈25×25 / 分桶+age / 两遍 / subpixel / GN t-only + 回退与门限 + t-2/t-3 Slerp + NMS 8 + BL_PCT 99；`SOFT_ECMR_PARITY=1`，Soft 默认） | **1.36** | **0.0053** | Round 4；姿态：`runs/r4_bl99/{00..10}.txt`（Round 3 为 1.47 / 0.0055） |
 | Soft ECMR Essential-R + fixed left descriptor（`SOFT_ECMR_PARITY=0`，原 main） | 7.45 | 0.025 | 姿态：`runs/soft_fdesc_batch/{00..10}/poses.txt`（相对 Essential-R-only **7.89 / 0.026**） |
 | Soft ECMR Essential-R（无固定描述子跟踪） | 7.89 | 0.026 | 姿态：`runs/soft_rt/{00..10}/poses.txt` |
 | Soft2-ish modular（`--motion soft2`，BA=3，MHPC=1） | 10.73 | 0.035 | 姿态：`runs/soft2/{00..10}/poses.txt` |
@@ -49,13 +49,23 @@
 | 榜单 Soft2（TRO + kittical） | ≈0.53 | ≈0.0009 | 作者流水线 |
 | 榜单 SOFT（ECMR 线） | ≈0.88 | ≈0.0022 | 作者流水线 |
 
-**Soft 默认路径（Round 3 落地）：00–10 AVG 1.47% / 0.0055 deg/m**（此前 main 为 7.45% / 0.025；榜单 SOFT ≈0.88% / 0.0022）。逐序列 t%：00 1.23，01 2.53，02 1.29，03 1.13，04 1.87，05 1.07，06 1.32，07 1.47，08 1.50，09 1.69，10 1.04。提升来自：两遍匹配 + 分桶（age 偏好）、GN t-only（R 冻结）、recoverPose 远点阈值（低速帧）、步长/旋转合理性门限与回退、t-2 Slerp 旋转、更密的 NMS（box 8，仅 parity 路径）。已知缺口：未用 kittical（部分序列有 +0.5–1.7% 尺度偏差）、01 高速公路特征少、旋转噪声。Soft2 路径未改动（位姿逐字节一致）。复现：`scripts/eval_parity.sh runs/<out>`。
+**Soft 默认路径（Round 4）：00–10 AVG 1.36% / 0.0053 deg/m**（Round 3 为 1.47% / 0.0055；main 曾为 7.45% / 0.025；榜单 SOFT ≈0.88% / 0.0022）。逐序列 t%：00 1.25，01 3.45，02 1.37，03 0.73，04 0.98，05 0.71，06 0.93，07 1.34，08 1.49，09 1.47，10 1.20。Round 4 增量：t-3 旋转 hint（`SOFT_PAR_SKIP3`）、Soft Soft 基线尺度 99%（`SOFT_PAR_BL_PCT`，压 03/04/05/06/09 的 +0.5–1.7% 尺度偏差）。作者 kittical drop-in（`SOFT_KITTICAL=1`）在 odometry 灰图上回退到 3.21%，默认关。Soft2 路径未改动（位姿逐字节一致）。复现：`scripts/eval_parity.sh runs/<out>`。
 
 Soft Essential-R 相对 prior Soft：AVG **65.86% → 7.89%**（seq04 **4.03% → 2.34%**）。完整表见 Project store `soft-essential-r-results.md`。
 
 ## 轨迹图（估计 vs GT）
 
-代表序列 **00 / 04 / 05 / 07**。蓝线 Soft2-ish，黑线 GT；Soft 对照为红线。
+**Soft Soft Round 4（默认）** 代表序列 **00 / 01 / 04 / 07**（红线估计，黑线 GT）。Soft2-ish / Soft modular 对照仍用 **00 / 04 / 05 / 07**。
+
+### Soft Soft Round 4（默认，1.36% AVG）
+
+![Soft Soft Round 4 grid](docs/figures/soft_soft_r4_traj_grid_00_01_04_07.png)
+
+| seq 00 | seq 01 |
+| --- | --- |
+| ![soft soft r4 00](docs/figures/soft_soft_r4_traj_00.png) | ![soft soft r4 01](docs/figures/soft_soft_r4_traj_01.png) |
+| **seq 04** | **seq 07** |
+| ![soft soft r4 04](docs/figures/soft_soft_r4_traj_04.png) | ![soft soft r4 07](docs/figures/soft_soft_r4_traj_07.png) |
 
 ### Soft2-ish
 
@@ -109,7 +119,8 @@ SOFT_MOTION=soft2 SOFT2_BA_WINDOW=3 SOFT2_MHPC=1 OMP_NUM_THREADS=4 nice -n 15 \
 # Batch 00–10 (Soft path):
 OMP_NUM_THREADS=4 nice -n 15 ./scripts/run_soft_sequences.sh
 python3 python/eval_kitti_relative.py --gt /data/kitti/odometry/poses --est runs/soft
-# Env: SOFT_MAX_FRAMES, SOFT_QUIET, SOFT_MOTION, SOFT2_BA_WINDOW, SOFT2_MHPC, FORCE=1
+# Env: SOFT_MAX_FRAMES, SOFT_QUIET, SOFT_MOTION, SOFT_PAR_SKIP3, SOFT_PAR_BL_PCT, SOFT_KITTICAL,
+#      SOFT2_BA_WINDOW, SOFT2_MHPC, FORCE=1
 ```
 
 Dependencies: CMake ≥ 3.16, C++17, OpenCV 4, Eigen 3.
