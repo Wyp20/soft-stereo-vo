@@ -108,6 +108,7 @@ struct TObs {
   cv::Point3d X;
   cv::Point2f uv;
   double bx;
+  double w{1.0};  ///< Soft Soft age × radial weight (ECMR §IV-B / Soft-SLAM).
 };
 
 bool ResidualT(const TObs& o, const cv::Mat& R, const cv::Mat& t, const cv::Mat& K, double res[2],
@@ -139,10 +140,10 @@ bool RefineTranslationGN(const std::vector<TObs>& obs, const cv::Mat& R, const c
     for (const TObs& o : obs) {
       double r[2], J[6];
       if (!ResidualT(o, R, t, K, r, J)) continue;
-      double w = 1.0;
+      double w = std::max(1e-6, o.w);
       if (huber > 0) {
         const double rn = std::sqrt(r[0] * r[0] + r[1] * r[1]);
-        if (rn > huber) w = huber / rn;
+        if (rn > huber) w *= huber / rn;
       }
       for (int a = 0; a < 3; ++a) {
         g[a] += w * (J[a] * r[0] + J[3 + a] * r[1]);
@@ -177,9 +178,9 @@ int CountInliers(const std::vector<TObs>& obs, const cv::Mat& R, const cv::Mat& 
   return n;
 }
 
-/// Soft ECMR §IV-B: t-only Gauss–Newton on reprojection error (R frozen) with RANSAC on
-/// minimal 2-feature subsets (4 equations for 3 unknowns). Features are indexed by match;
-/// each contributes a left and a right observation.
+/// Soft ECMR §IV-B: t-only Gauss–Newton (R frozen). Paper Soft uses the **three-point**
+/// method with RANSAC, then a final weighted GN on inliers (age × radial, Soft Soft).
+/// Soft Soft default: sample 3 stereo features per hypothesis (`SOFT_PAR_T3=1`).
 bool EstimateTranslationGN(const std::vector<std::array<TObs, 2>>& feats, const cv::Mat& R,
                            const cv::Mat& K, const cv::Mat& t_seed, cv::Mat& t_out) {
   const int n = static_cast<int>(feats.size());
@@ -190,18 +191,32 @@ bool EstimateTranslationGN(const std::vector<std::array<TObs, 2>>& feats, const 
     all.push_back(f[0]);
     all.push_back(f[1]);
   }
-  static const double huber_px = std::getenv("SOFT_GN_HUBER10") ? std::atof(std::getenv("SOFT_GN_HUBER10")) / 10.0 : 0.0;
-  static const double gn_thresh = std::getenv("SOFT_GN_THR10") ? std::atof(std::getenv("SOFT_GN_THR10")) / 10.0 : 2.5;
+  static const double huber_px =
+      std::getenv("SOFT_GN_HUBER10") ? std::atof(std::getenv("SOFT_GN_HUBER10")) / 10.0 : 0.0;
+  static const double gn_thresh =
+      std::getenv("SOFT_GN_THR10") ? std::atof(std::getenv("SOFT_GN_THR10")) / 10.0 : 2.5;
+  // Soft Soft paper three-point (default on). SOFT_PAR_T3=0 keeps the older 2-feature sample.
+  static const bool use_t3 =
+      !std::getenv("SOFT_PAR_T3") || std::string(std::getenv("SOFT_PAR_T3")) != "0";
   cv::RNG rng(20261202);
-  const int iters = 150;
+  const int iters = 200;
   cv::Mat best_t = t_seed.clone();
   int best_inl = -1;
   std::vector<uchar> mask, best_mask;
   for (int it = 0; it < iters; ++it) {
-    const int i0 = rng.uniform(0, n), i1 = rng.uniform(0, n);
-    if (i0 == i1) continue;
-    std::vector<TObs> sub{feats[static_cast<size_t>(i0)][0], feats[static_cast<size_t>(i0)][1],
-                          feats[static_cast<size_t>(i1)][0], feats[static_cast<size_t>(i1)][1]};
+    std::vector<TObs> sub;
+    if (use_t3) {
+      const int i0 = rng.uniform(0, n), i1 = rng.uniform(0, n), i2 = rng.uniform(0, n);
+      if (i0 == i1 || i0 == i2 || i1 == i2) continue;
+      sub = {feats[static_cast<size_t>(i0)][0], feats[static_cast<size_t>(i0)][1],
+             feats[static_cast<size_t>(i1)][0], feats[static_cast<size_t>(i1)][1],
+             feats[static_cast<size_t>(i2)][0], feats[static_cast<size_t>(i2)][1]};
+    } else {
+      const int i0 = rng.uniform(0, n), i1 = rng.uniform(0, n);
+      if (i0 == i1) continue;
+      sub = {feats[static_cast<size_t>(i0)][0], feats[static_cast<size_t>(i0)][1],
+             feats[static_cast<size_t>(i1)][0], feats[static_cast<size_t>(i1)][1]};
+    }
     cv::Mat t = t_seed.clone();
     if (!RefineTranslationGN(sub, R, K, t, 6)) continue;
     const int inl = CountInliers(all, R, t, K, gn_thresh, mask);
@@ -219,6 +234,20 @@ bool EstimateTranslationGN(const std::vector<std::array<TObs, 2>>& feats, const 
   if (!RefineTranslationGN(inl_obs, R, K, t, 10, huber_px)) return false;
   t_out = t;
   return true;
+}
+
+double SoftSoftObsWeight(const cv::Point2f& uv, const cv::Mat& K, int age) {
+  // Soft Soft: lower weight far from principal point (ECMR §IV); boost older tracks (Soft-SLAM).
+  static const bool use_w =
+      !std::getenv("SOFT_PAR_TWEIGHT") || std::string(std::getenv("SOFT_PAR_TWEIGHT")) != "0";
+  if (!use_w) return 1.0;
+  const double cx = K.at<double>(0, 2), cy = K.at<double>(1, 2);
+  const double dx = static_cast<double>(uv.x) - cx;
+  const double dy = static_cast<double>(uv.y) - cy;
+  const double r_ref2 = cx * cx + 1e-6;
+  const double radial = 1.0 / (1.0 + (dx * dx + dy * dy) / r_ref2);
+  const double age_w = 1.0 + 0.25 * static_cast<double>(std::max(0, age));
+  return radial * age_w;
 }
 
 }  // namespace
@@ -294,7 +323,11 @@ cv::Mat EstimateDeltaSoft(const std::vector<matching::QuadMatch>& matches, const
     for (size_t i = 0; i < pts3d_d.size(); ++i) {
       if (!ValidDepth(pts3d_d[i])) continue;
       if (!mask.empty() && mask.at<uchar>(static_cast<int>(i)) == 0) continue;
-      feats.push_back({TObs{pts3d_d[i], pts_l1[i], 0.0}, TObs{pts3d_d[i], pts_r1[i], baseline}});
+      const int age = (i < matches.size()) ? matches[i].left_t0.age : 0;
+      const double wl = SoftSoftObsWeight(pts_l1[i], K, age);
+      const double wr = SoftSoftObsWeight(pts_r1[i], K, age);
+      feats.push_back({TObs{pts3d_d[i], pts_l1[i], 0.0, wl},
+                       TObs{pts3d_d[i], pts_r1[i], baseline, wr}});
       if (ValidDepth(pts3d_1[i])) {
         cv::Mat x0 = (cv::Mat_<double>(3, 1) << pts3d_d[i].x, pts3d_d[i].y, pts3d_d[i].z);
         cv::Mat d = (cv::Mat_<double>(3, 1) << pts3d_1[i].x, pts3d_1[i].y, pts3d_1[i].z) - Rinv * x0;
