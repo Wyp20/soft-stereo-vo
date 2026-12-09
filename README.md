@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | Blob/角点检测 + 固定描述子 | SOFT (ECMR) | **近似** | `soft::features::Detect` + Soft 路径 `PropagateFixedDescriptorTracks`（左目固定初值描述子，限外观漂移；`SOFT_FIXED_DESC=0` 可关） |
 | 环形立体+时序匹配 + NCC | SOFT | **近似** | `CircularMatch`；分桶搜索 + NCC |
-| Essential R + 立体尺度 / PnP t | SOFT | **对齐（近似实现）** | 默认 `--motion soft`：保留 Essential R（t-2 Slerp），t 由左右目重投影 GN t-only 求得（R 冻结；特征过少时回退 PnP）；`SOFT_ECMR_PARITY=0` 恢复旧路径 |
+| Essential R + 立体尺度 / PnP t | SOFT | **对齐（近似实现）** | 默认 `--motion soft`：Essential R + t-2/t-3 Slerp（`SOFT_PAR_SKIP3`）+ GN t-only；`SOFT_PAR_BL_PCT=99` 压尺度偏差；`SOFT_ECMR_PARITY=0` 恢复旧路径 |
 | 点到极线对称度量 + 全内点迭代 E | Soft2 (TRO) | **近似** | `RefineEssentialEpipolarLM` |
 | 纯 2D–2D R + t 方向 | Soft2 | **对齐** | Soft2 路径保留 essential R |
 | 联合尺度 + 在线右目外参 | Soft2 | **部分** | `RefineScaleAndRightExtrinsic`；尺度仍用 3D 种子 |
@@ -55,7 +55,17 @@ Soft Essential-R 相对 prior Soft：AVG **65.86% → 7.89%**（seq04 **4.03% �
 
 ## 轨迹图（估计 vs GT）
 
-代表序列 **00 / 04 / 05 / 07**。蓝线 Soft2-ish，黑线 GT；Soft 对照为红线。
+**Soft Soft Round 4（默认）** 代表序列 **00 / 01 / 04 / 07**（红线估计，黑线 GT）。Soft2-ish / Soft modular 对照仍用 **00 / 04 / 05 / 07**。
+
+### Soft Soft Round 4（默认，1.36% AVG）
+
+![Soft Soft Round 4 grid](docs/figures/soft_soft_r4_traj_grid_00_01_04_07.png)
+
+| seq 00 | seq 01 |
+| --- | --- |
+| ![soft soft r4 00](docs/figures/soft_soft_r4_traj_00.png) | ![soft soft r4 01](docs/figures/soft_soft_r4_traj_01.png) |
+| **seq 04** | **seq 07** |
+| ![soft soft r4 04](docs/figures/soft_soft_r4_traj_04.png) | ![soft soft r4 07](docs/figures/soft_soft_r4_traj_07.png) |
 
 ### Soft2-ish
 
@@ -109,7 +119,8 @@ SOFT_MOTION=soft2 SOFT2_BA_WINDOW=3 SOFT2_MHPC=1 OMP_NUM_THREADS=4 nice -n 15 \
 # Batch 00–10 (Soft path):
 OMP_NUM_THREADS=4 nice -n 15 ./scripts/run_soft_sequences.sh
 python3 python/eval_kitti_relative.py --gt /data/kitti/odometry/poses --est runs/soft
-# Env: SOFT_MAX_FRAMES, SOFT_QUIET, SOFT_MOTION, SOFT2_BA_WINDOW, SOFT2_MHPC, FORCE=1
+# Env: SOFT_MAX_FRAMES, SOFT_QUIET, SOFT_MOTION, SOFT_PAR_SKIP3, SOFT_PAR_BL_PCT, SOFT_KITTICAL,
+#      SOFT2_BA_WINDOW, SOFT2_MHPC, FORCE=1
 ```
 
 Dependencies: CMake ≥ 3.16, C++17, OpenCV 4, Eigen 3.
