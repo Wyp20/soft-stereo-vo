@@ -15,9 +15,9 @@ Modular stereo visual odometry aimed at the SOFT → Soft2 line (Cvišić et al.
 
 | Stage | Paper | Status here |
 | --- | --- | --- |
-| Blob/corner + fixed left descriptor | Soft ECMR | Approx. (`Detect` + `PropagateFixedDescriptorTracks`) |
-| Circular match + NCC + bucket/age + two-pass | Soft ECMR | Approx. (Soft Soft parity stack, default on) |
-| Essential R + GN t-only (+ t-2/t-3 Slerp, baseline scale) | Soft ECMR | Soft Soft default (`--motion soft`) |
+| Blob/corner + ENMS-style NMS + fixed left descriptor | Soft ECMR | Soft Soft aligned (5×5 Soft kernels + Neubeck-style NMS; fixed left desc) |
+| Circular match + NCC + bucket/age + two-pass | Soft ECMR | Soft Soft aligned (parity stack default on) |
+| Essential R (5-pt RANSAC, no all-inlier refine) + 3-pt t GN | Soft ECMR | Soft Soft aligned (`SOFT_PAR_T3`/`TWEIGHT`; + Slerp + BL_PCT) |
 | Epipolar LM, joint scale/right extrinsics, short BA, lite MHPC | Soft2 TRO | Soft2-ish (`--motion soft2`); not full TRO |
 
 **Soft Soft** is a runnable ECMR-style stack. **Soft2** remains Soft2-ish — core geometry is wired; it is far from the board Soft2 pipeline. Do not quote this repo as leaderboard Soft2.
@@ -28,14 +28,14 @@ Relative eval: `python/eval_kitti_relative.py` (100–800 m). Default KITTI cali
 
 | Source | t_err % | R_err deg/m | Notes |
 | --- | ---: | ---: | --- |
-| **Soft Soft (main default)** | **1.36** | **0.0053** | Round 4; `SOFT_PAR_SKIP3` + `SOFT_PAR_BL_PCT=99` |
+| **Soft Soft (this PR / Round 5)** | **1.32** | **0.0053** | 3-pt t + age×radial GN; Round 4 main was 1.36% |
 | Soft2-ish (`--motion soft2`, BA=3, MHPC=1) | 10.73 | 0.035 | Not board Soft2 |
 | Board SOFT (ECMR) | ≈0.88 | ≈0.0022 | Authors’ pipeline |
 | Board Soft2 (TRO + kittical) | ≈0.53 | ≈0.0009 | Authors’ pipeline |
 
-**Soft Soft default (Round 4):** AVG **1.36% / 0.0053**. Per-seq t%: 00 1.25, 01 3.45, 02 1.37, 03 0.73, 04 0.98, 05 0.71, 06 0.93, 07 1.34, 08 1.49, 09 1.47, 10 1.20. Reproduce: `scripts/eval_parity.sh runs/<out>`. Soft2 path is unchanged by Soft Soft parity knobs.
+**Soft Soft default (Round 5):** AVG **1.32% / 0.0053** (Round 4 / previous main **1.36% / 0.0053**). Per-seq t%: 00 1.26, 01 3.39, 02 1.49, 03 0.74, 04 0.87, 05 0.65, 06 0.86, 07 1.23, 08 1.47, 09 1.40, 10 1.18. Round 5: Soft Soft paper **three-point** t RANSAC (`SOFT_PAR_T3`) + age×radial weighted final GN (`SOFT_PAR_TWEIGHT`). Soft2 path unchanged (bit-identical). Reproduce: `scripts/eval_parity.sh runs/<out>`.
 
-## Trajectories (Soft Soft Round 4 vs GT)
+## Trajectories (Soft Soft Round 4 poses vs GT)
 
 Sequences **00 / 01 / 04 / 07** (estimate vs KITTI GT).
 
@@ -89,7 +89,7 @@ SOFT_MOTION=soft2 SOFT2_BA_WINDOW=3 SOFT2_MHPC=1 OMP_NUM_THREADS=4 nice -n 15 \
 OMP_NUM_THREADS=4 nice -n 15 ./scripts/eval_parity.sh runs/soft_parity
 ```
 
-Useful env: `SOFT_MAX_FRAMES`, `SOFT_QUIET`, `SOFT_MOTION`, `SOFT_PAR_SKIP3`, `SOFT_PAR_BL_PCT`, `SOFT_KITTICAL`, `SOFT2_BA_WINDOW`, `SOFT2_MHPC`, `KITTI_ROOT`, `FORCE=1`.
+Useful env: `SOFT_MAX_FRAMES`, `SOFT_QUIET`, `SOFT_MOTION`, `SOFT_PAR_SKIP3`, `SOFT_PAR_BL_PCT`, `SOFT_PAR_T3`, `SOFT_PAR_TWEIGHT`, `SOFT_KITTICAL`, `SOFT2_BA_WINDOW`, `SOFT2_MHPC`, `KITTI_ROOT`, `FORCE=1`.
 
 Dependencies: CMake ≥ 3.16, C++17, OpenCV 4, Eigen 3.
 
