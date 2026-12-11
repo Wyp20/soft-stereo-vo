@@ -33,7 +33,7 @@ static void usage() {
       << "  SOFT_ECMR_PARITY Soft only: combined ECMR stack (default 1; 0=legacy). Ablation:\n"
       << "    SOFT_PAR_{BUCKET,TWOPASS,SUBPIX,GN,SKIP3,SUBPIX_R,T3,TWEIGHT,FEW}=0|1\n"
       << "    SOFT_PAR_RADIUS/NCC/CRADIUS/B2/FEW_N/B2_FEW/CRADIUS_FEW=int\n"
-      << "    SOFT_PAR_FEW_SPEED_CM (default 160; 0=match-only) SOFT_PAR_FEW_HOLD=int\n"
+      << "    SOFT_PAR_FEW_SPEED_CM (default 160; 0=match-only Round 6)\n"
       << "    SOFT_PAR_BL_PCT (default 99; 100=identity)\n"
       << "  SOFT_KITTICAL=1  author kittical CAM1/CAM2_P + CAM1→KITTI align (odometry gray drop-in)\n"
       << "  SOFT_KITTICAL_DIR  dir with lamor_*.yaml (default: <repo>/third_party/kittical)\n"
@@ -251,16 +251,16 @@ int main(int argc, char** argv) {
     match_params.constrained_radius_px = EnvInt("SOFT_PAR_CRADIUS", 30);
   }
   // Soft Soft few-feature (highway): denser pass-2 + wider constrained rematch.
-  // Round 7 default ON with speed gate: match-count alone (Round 6) helped seq01 but
-  // regressed AVG/seq10. Require recent Soft Soft step ≥ FEW_SPEED (KITTI seq01 ≫ 1.6 m;
-  // urban seqs never). Sticky HOLD keeps FEW through short step collapses. FEW=0 disables.
+  // Round 7 default ON with speed gate (not bare match-count — that regressed seq10).
+  // Arm when sparse AND recent Soft Soft step ≥ FEW_SPEED (seq01 ≫ 1.6 m; urban Soft Soft
+  // max step stays below). Once armed, stay FEW on later sparse frames (seq01 end slows
+  // below 1.6 m but still needs denser rematch). FEW=0 restores Round 5.
   const bool par_few = parity && EnvInt("SOFT_PAR_FEW", 1) != 0;
   const int par_few_n = EnvInt("SOFT_PAR_FEW_N", 100);
   const int par_few_min = EnvInt("SOFT_PAR_FEW_MIN", 40);
   const int par_b2_few = EnvInt("SOFT_PAR_B2_FEW", 4);
   const int par_cradius_few = EnvInt("SOFT_PAR_CRADIUS_FEW", 50);
   const double par_few_speed = EnvInt("SOFT_PAR_FEW_SPEED_CM", 160) / 100.0;  // 0 = match-only
-  const int par_few_hold = EnvInt("SOFT_PAR_FEW_HOLD", 25);
   const int par_gate_rel10 = EnvInt("SOFT_PAR_GATE_REL10", 0);  // % undershoot vs median; 0=off
   int twopass_ok = 0, nobucket_ok = 0, cv_used = 0, few_used = 0;
   cv::Mat prev_delta;
@@ -268,7 +268,7 @@ int main(int argc, char** argv) {
   int skip3_used = 0;
   double last_step = 0.0;
   std::deque<double> recent_steps;
-  int few_hold = 0;
+  bool few_armed = false;  // sticky highway latch for this sequence
   int slerp_try = 0, gate_alt = 0, gate_cv = 0, gate_run = 0;
   bool have_prev = false;
 
@@ -334,14 +334,12 @@ int main(int argc, char** argv) {
       const bool few_sparse = static_cast<int>(all_matches.size()) < par_few_n;
       double speed_proxy = last_step;
       for (double s : recent_steps) speed_proxy = std::max(speed_proxy, s);
-      const bool few_fast = par_few_speed <= 0.0 || speed_proxy >= par_few_speed || few_hold > 0;
-      if (par_few && few_sparse && (par_few_speed <= 0.0 || speed_proxy >= par_few_speed)) {
-        few_hold = std::max(few_hold, par_few_hold);
-      } else if (few_hold > 0) {
-        --few_hold;
+      if (par_few_speed <= 0.0) {
+        few_armed = true;  // match-count-only (Round 6 ablation)
+      } else if (few_sparse && speed_proxy >= par_few_speed) {
+        few_armed = true;  // arm on first highway sparse frame; keep for later slow sparse
       }
-      if (!few_sparse) few_hold = 0;  // clear latch when matches recover
-      const bool few = par_few && few_sparse && few_fast;
+      const bool few = par_few && few_sparse && few_armed;
       frame_few = few;
       if (few) ++few_used;
       const int bucket2 = few ? std::max(par_bucket2, par_b2_few) : par_bucket2;
