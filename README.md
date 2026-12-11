@@ -28,12 +28,12 @@ Relative eval: `python/eval_kitti_relative.py` (100–800 m). Default KITTI cali
 
 | Source | t_err % | R_err deg/m | Notes |
 | --- | ---: | ---: | --- |
-| **Soft Soft (this PR / Round 5)** | **1.32** | **0.0053** | 3-pt t + age×radial GN; Round 4 main was 1.36% |
+| **Soft Soft (this PR / Round 7)** | **1.31** | **0.0053** | speed-aware FEW rematch; Round 5 was 1.32% |
 | Soft2-ish (`--motion soft2`, BA=3, MHPC=1) | 10.73 | 0.035 | Not board Soft2 |
 | Board SOFT (ECMR) | ≈0.88 | ≈0.0022 | Authors’ pipeline |
 | Board Soft2 (TRO + kittical) | ≈0.53 | ≈0.0009 | Authors’ pipeline |
 
-**Soft Soft default (Round 5):** AVG **1.32% / 0.0053** (Round 4 / previous main **1.36% / 0.0053**). Per-seq t%: 00 1.26, 01 3.39, 02 1.49, 03 0.74, 04 0.87, 05 0.65, 06 0.86, 07 1.23, 08 1.47, 09 1.40, 10 1.18. Round 5: Soft Soft paper **three-point** t RANSAC (`SOFT_PAR_T3`) + age×radial weighted final GN (`SOFT_PAR_TWEIGHT`). Soft2 path unchanged (bit-identical). Reproduce: `scripts/eval_parity.sh runs/<out>`.
+**Soft Soft default (Round 7):** AVG **1.3145% / 0.0053** (Round 5 **1.3215% / 0.0053**). Per-seq t%: 00 1.26, 01 **3.31**, 02 1.49, 03 0.74, 04 0.87, 05 0.65, 06 0.86, 07 1.23, 08 1.47, 09 1.40, 10 1.18. Round 7: Soft Soft **speed-aware few-feature rematch** (`SOFT_PAR_FEW=1`, arm when sparse + Soft Soft step ≥1.6 m; sticky for later slow sparse — helps highway seq01 without touching urban seqs). Soft2 path unchanged (bit-identical). Reproduce: `scripts/eval_parity.sh runs/<out>`.
 
 ## Trajectories (Soft Soft Round 4 poses vs GT)
 
@@ -89,7 +89,7 @@ SOFT_MOTION=soft2 SOFT2_BA_WINDOW=3 SOFT2_MHPC=1 OMP_NUM_THREADS=4 nice -n 15 \
 OMP_NUM_THREADS=4 nice -n 15 ./scripts/eval_parity.sh runs/soft_parity
 ```
 
-Useful env: `SOFT_MAX_FRAMES`, `SOFT_QUIET`, `SOFT_MOTION`, `SOFT_PAR_SKIP3`, `SOFT_PAR_BL_PCT`, `SOFT_PAR_T3`, `SOFT_PAR_TWEIGHT`, `SOFT_KITTICAL`, `SOFT2_BA_WINDOW`, `SOFT2_MHPC`, `KITTI_ROOT`, `FORCE=1`.
+Useful env: `SOFT_MAX_FRAMES`, `SOFT_QUIET`, `SOFT_MOTION`, `SOFT_PAR_SKIP3`, `SOFT_PAR_BL_PCT`, `SOFT_PAR_T3`, `SOFT_PAR_TWEIGHT`, `SOFT_PAR_FEW`, `SOFT_PAR_FEW_SPEED_CM`, `SOFT_KITTICAL`, `SOFT2_BA_WINDOW`, `SOFT2_MHPC`, `KITTI_ROOT`, `FORCE=1`.
 
 Dependencies: CMake ≥ 3.16, C++17, OpenCV 4, Eigen 3.
 
